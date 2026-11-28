@@ -74,6 +74,130 @@ namespace AniSyns
         }
     }
 
+    // Невидимі «рамки для розтягування» ЗОВНІ вікна — як у звичайних програмах Windows 10/11 (їхня невидима 7–8 px смуга навколо).
+    // Чому так: WebView2 — дочірнє вікно іншого процесу, що закриває ВСЮ клієнтську область, тож рідний hit-test вікна (HTLEFT…) до країв
+    // не доходить, а курсор з CSS у крайніх пікселях Windows 11 ненадійний. Тому по периметру стоїть напівпрозоре (≈1 %) кільце-вікно
+    // власника: воно приймає WM_NCHITTEST (системний курсор resize з'являється сам), а перетягування веде наш Rz (з ratio для PiP).
+    // Закруглення DWM не чіпаємо: кільце лежить повністю поза вікном.
+    class EdgeGrip : Form
+    {
+        [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
+        [DllImport("gdi32.dll")] static extern int CombineRgn(IntPtr dst, IntPtr a, IntPtr b, int mode);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+        [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr hwnd, IntPtr rgn, bool redraw);
+
+        readonly Form o; readonly Rz rz; readonly Func<double> ratio; readonly Func<bool> can;
+        int g = 7, rw, rh, rg, dht;
+        readonly System.Windows.Forms.Timer tm = new System.Windows.Forms.Timer { Interval = 250 };
+
+        public EdgeGrip(Form owner, Rz rz, Func<double> ratio, Func<bool> can)
+        {
+            o = owner; this.rz = rz; this.ratio = ratio; this.can = can;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = Color.Black;
+            Opacity = 0.01;   // майже невидиме, але вікно все одно приймає мишу
+            tm.Tick += (s, e) => Sync();
+            tm.Start();
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x08000000 | 0x80;  // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+                return cp;
+            }
+        }
+
+        public void Sync()
+        {
+            try
+            {
+                if (IsDisposed || o.IsDisposed || !o.IsHandleCreated) return;
+                bool on = o.Visible && o.WindowState == FormWindowState.Normal && (can == null || can());
+                if (!on) { if (Visible) Hide(); return; }
+                g = Math.Max(5, (int)Math.Round(7 * o.DeviceDpi / 96.0));
+                var b = o.Bounds;
+                var r = new Rectangle(b.Left - g, b.Top - g, b.Width + 2 * g, b.Height + 2 * g);
+                bool first = !Visible;
+                if (first) { Owner = o; TopMost = o.TopMost; }
+                if (Bounds != r) SetBounds(r.X, r.Y, r.Width, r.Height);
+                if (first) Show();
+                if (first || rw != r.Width || rh != r.Height || rg != g) Ring(r.Width, r.Height);
+            }
+            catch { }
+        }
+
+        void Ring(int w, int h)
+        {
+            IntPtr outer = CreateRectRgn(0, 0, w, h), inner = CreateRectRgn(g, g, w - g, h - g);
+            CombineRgn(outer, outer, inner, 4);  // RGN_DIFF: лишається лише кільце навколо вікна
+            DeleteObject(inner);
+            SetWindowRgn(Handle, outer, true);   // власником регіону стає система
+            rw = w; rh = h; rg = g;
+        }
+
+        int Hit(int x, int y)
+        {
+            var b = o.Bounds; int c = g * 2;
+            bool l = x < b.Left, r = x >= b.Right, t = y < b.Top, d = y >= b.Bottom;
+            bool nl = x < b.Left + c, nr = x >= b.Right - c, nt = y < b.Top + c, nd = y >= b.Bottom - c;
+            if ((t && (l || nl)) || (l && nt)) return 13;
+            if ((t && (r || nr)) || (r && nt)) return 14;
+            if ((d && (l || nl)) || (l && nd)) return 16;
+            if ((d && (r || nr)) || (r && nd)) return 17;
+            if (l) return 10; if (r) return 11; if (t) return 12; if (d) return 15;
+            return -1;  // HTTRANSPARENT
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_SETCURSOR = 0x20, WM_MOUSEACTIVATE = 0x21, WM_NCHITTEST = 0x84, WM_NCLBUTTONDOWN = 0xA1, WM_MOUSEMOVE = 0x200, WM_LBUTTONUP = 0x202, WM_CAPTURECHANGED = 0x215, WM_DPICHANGED = 0x2E0;
+            switch (m.Msg)
+            {
+                case WM_MOUSEACTIVATE: m.Result = (IntPtr)3; return;  // MA_NOACTIVATE: клік по рамці не забирає фокус у вікна
+                case WM_DPICHANGED: return;                            // розмір кільця задаємо самі (Sync)
+                case WM_SETCURSOR:
+                    if (rz.On && dht >= 10)  // під час розтягування курсор не міняється, навіть коли миша над самим вікном
+                    {
+                        Cursor.Current = (dht == 10 || dht == 11) ? Cursors.SizeWE : (dht == 12 || dht == 15) ? Cursors.SizeNS : (dht == 13 || dht == 17) ? Cursors.SizeNWSE : Cursors.SizeNESW;
+                        m.Result = (IntPtr)1; return;
+                    }
+                    break;
+                case WM_NCHITTEST:
+                    {
+                        long l = m.LParam.ToInt64();
+                        m.Result = (IntPtr)Hit((short)(l & 0xFFFF), (short)((l >> 16) & 0xFFFF));
+                        return;
+                    }
+                case WM_NCLBUTTONDOWN:
+                    {
+                        int ht = m.WParam.ToInt32();
+                        if (ht >= 10 && ht <= 17 && o.WindowState == FormWindowState.Normal) { dht = ht; rz.Start(o, ht, ratio != null ? ratio() : 0, o.MinimumSize); Capture = true; }
+                        m.Result = IntPtr.Zero;
+                        return;
+                    }
+                case WM_MOUSEMOVE:
+                    if (rz.On) { rz.Move(); return; }
+                    break;
+                case WM_LBUTTONUP:
+                case WM_CAPTURECHANGED:
+                    if (rz.On) rz.Stop();
+                    if (m.Msg == WM_LBUTTONUP && Capture) Capture = false;
+                    break;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void Dispose(bool disposing) { if (disposing) { try { tm.Stop(); tm.Dispose(); } catch { } } base.Dispose(disposing); }
+    }
+
     static class Wv
     {
         // WebView2 не завжди дізнається, що батьківське вікно змінило місце/розмір (розгорнути → повернути): повідомляємо явно
@@ -130,6 +254,7 @@ namespace AniSyns
         FormWindowState prevState;
         Rectangle prevBounds;
         bool startMax;
+        EdgeGrip grip;
 
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
         [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS m);
@@ -179,7 +304,7 @@ namespace AniSyns
             StartPosition = FormStartPosition.Manual;
             Bounds = b;
 
-            Shown += async (s, e) => { if (startMax) WindowState = FormWindowState.Maximized; await Start(); };
+            Shown += async (s, e) => { grip = new EdgeGrip(this, rz, () => 0, () => !full); grip.Sync(); if (startMax) WindowState = FormWindowState.Maximized; await Start(); };
             FormClosing += (s, e) => { try { if (pip != null && !pip.IsDisposed) { pip.Silent = true; pip.Close(); } } catch { } SaveState(); };
             FormClosed += (s, e) => StopServer();
             Resize += (s, e) => OnState();
@@ -254,8 +379,8 @@ namespace AniSyns
             Corners.Apply(this, WindowState == FormWindowState.Maximized || full);
         }
 
-        protected override void OnLocationChanged(EventArgs e) { base.OnLocationChanged(e); if (WindowState != FormWindowState.Minimized) Wv.Sync(wv); }
-        protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); if (WindowState != FormWindowState.Minimized) Wv.Sync(wv); }
+        protected override void OnLocationChanged(EventArgs e) { base.OnLocationChanged(e); if (WindowState != FormWindowState.Minimized) Wv.Sync(wv); if (grip != null) grip.Sync(); }
+        protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); if (WindowState != FormWindowState.Minimized) Wv.Sync(wv); if (grip != null) grip.Sync(); }
 
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Style(); }
 
@@ -531,6 +656,7 @@ namespace AniSyns
         public readonly WebView2 wv = new WebView2();
         public Action<string> Msg;
         public bool Silent;
+        EdgeGrip grip;
         double ratio = 16.0 / 9;
         readonly Rz rz = new Rz();
         readonly CoreWebView2Environment env;
@@ -567,7 +693,7 @@ namespace AniSyns
             wv.DefaultBackgroundColor = Color.Black;
             Controls.Add(wv);
             FormClosing += (s, e) => { try { Directory.CreateDirectory(Path.GetDirectoryName(Cfg)); File.WriteAllText(Cfg, Bounds.X + "," + Bounds.Y + "," + Bounds.Width + "," + Bounds.Height); } catch { } };
-            Shown += async (s, e) => await Init();
+            Shown += async (s, e) => { grip = new EdgeGrip(this, rz, () => ratio, null); grip.Sync(); await Init(); };
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -626,8 +752,8 @@ namespace AniSyns
             Corners.Apply(this, false);
         }
 
-        protected override void OnResize(EventArgs e) { base.OnResize(e); Corners.Apply(this, false); Wv.Sync(wv); }
-        protected override void OnLocationChanged(EventArgs e) { base.OnLocationChanged(e); Wv.Sync(wv); }
+        protected override void OnResize(EventArgs e) { base.OnResize(e); Corners.Apply(this, false); Wv.Sync(wv); if (grip != null) grip.Sync(); }
+        protected override void OnLocationChanged(EventArgs e) { base.OnLocationChanged(e); Wv.Sync(wv); if (grip != null) grip.Sync(); }
 
         protected override void WndProc(ref Message m)
         {

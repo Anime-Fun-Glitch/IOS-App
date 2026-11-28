@@ -395,6 +395,7 @@ html[data-plb=seek] .mid [data-k=ep],html[data-plb=ep] .mid [data-k=sk]{display:
       case 'nx': D.nx = m.nx || null; break;
       case 'sk': D.sk = m.sk || null; break;
       case 'pl': plSet(m); break;
+      case 'cur': if (window.__curLive) window.__curLive(m); break;
     }
   };
   (function () {  // власні курсори (як у головному вікні)
@@ -411,9 +412,17 @@ html[data-plb=seek] .mid [data-k=ep],html[data-plb=ep] .mid [data-k=sk]{display:
     document.addEventListener('mouseover', set, true); document.addEventListener('mousemove', set, true);
     document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('input[type=range],.tr')) H.classList.add('cgrab'); }, true);
     addEventListener('pointerup', () => H.classList.remove('cgrab'), true);
+    const stEl = document.createElement('style'); document.head.appendChild(stEl);
+    const paintCu = () => { stEl.textContent = `html.curx,html.curx body{cursor:${cu('default')}}\nhtml.curx.cgrab,html.curx.cgrab *{cursor:${cu('grabbing')}!important}\nhtml.curx body:not(.show){cursor:none}`; };
+    const RZK = {'resize-ew': 'ew-resize', 'resize-ns': 'ns-resize', 'resize-nwse': 'nwse-resize', 'resize-nesw': 'nesw-resize'};
+    window.__curLive = m => {  // перемикач «Власний курсор» у головному вікні діє на відкритий PiP одразу
+      if (last) { last.style.cursor = prev; last = null; }
+      if (m.z >= 50 && m.z <= 150) SZ = m.z;
+      const on = m.on !== false; H.classList.toggle('curx', on); paintCu();
+      if (!on) document.querySelectorAll('[style*="/cur/"]').forEach(e => { e.style.cursor = e.classList.contains('rzh') ? (RZK[e.dataset.curk] || '') : ''; });
+    };
     fetch('/api/settings').then(r => r.json()).then(j => {
-      SZ = j.cursor_scale >= 50 && j.cursor_scale <= 150 ? j.cursor_scale : 100; const st = document.createElement('style');
-      st.textContent = `html.curx,html.curx body{cursor:${cu('default')}}\nhtml.curx.cgrab,html.curx.cgrab *{cursor:${cu('grabbing')}!important}\nhtml.curx body:not(.show){cursor:none}`; document.head.appendChild(st);
+      SZ = j.cursor_scale >= 50 && j.cursor_scale <= 150 ? j.cursor_scale : 100; paintCu();
       if (j.pc_cursor !== false) H.classList.add('curx');
     }).catch(() => {});
   })();
@@ -18935,6 +18944,8 @@ html.curx body.dragging,html.curx body.dragging *,html.curx.cgrab,html.curx.cgra
   ['pointerup', 'pointercancel', 'blur'].forEach(t => addEventListener(t, () => H.classList.remove('cgrab'), true));
   window.__curApply = () => {
     const v = !(S.set && S.set.pc_cursor === false); if (H.classList.contains('curx') !== v) { clear(); H.classList.toggle('curx', v); }
+    if (!v) document.querySelectorAll('[style*="/cur/"]').forEach(e => { e.style.cursor = e.classList.contains('rzh') ? ({'resize-ew': 'ew-resize', 'resize-ns': 'ns-resize', 'resize-nwse': 'nwse-resize', 'resize-nesw': 'nesw-resize'})[e.dataset.curk] || '' : ''; });  // нічого «власного» не лишається inline
+    try { const sig = v + '|' + (S.set && S.set.cursor_scale); if (typeof PCPIP !== 'undefined' && PCPIP.on && window.__curSig !== sig) { window.__curSig = sig; pcPipSend({t: 'cur', on: v, z: S.set.cursor_scale}); } } catch (er) {}
     const c = css(); if (dyn.textContent !== c) { dyn.textContent = c; clear(); refresh(true); }
   };
   window.__curApply();
