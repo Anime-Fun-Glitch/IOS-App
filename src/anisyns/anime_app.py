@@ -2492,11 +2492,99 @@ def _hls_to_links(m3u8, hdrs, fallback_q='720p'):
   return {fallback_q: m3u8}
 
 
+VK_EMBED_API = 'https://api.vk.ru/method/video.getEmbed?v=5.291&client_id=6287487&vk_platform=vkvideo'
+VK_HDRS = {'Referer': 'https://vk.ru/', 'Origin': 'https://vk.ru'}
+
+
+def _vk_ids(url):
+  """(owner_id, video_id, hash) з посилання: video_ext.php?oid=…&id=…&hash=…, …iframeVK.html?id=-123_456, vk.com/video-123_456[_hash]."""
+  try:
+    u = urlparse('https:' + url if url.startswith('//') else url)
+    q = parse_qs(u.query)
+    g = lambda k: (q.get(k) or [''])[0]
+    idv = g('id')
+    m = re.match(r'^(-?\d+)_(\d+)(?:_([0-9a-f]+))?$', idv)
+    if m:
+      return m.group(1), m.group(2), g('hash') or m.group(3) or ''
+    if re.match(r'^-?\d+$', g('oid')) and idv.isdigit():
+      return g('oid'), idv, g('hash')
+    m = re.search(r'video(-?\d+)_(\d+)(?:_([0-9a-f]+))?', url)
+    if m:
+      return m.group(1), m.group(2), g('hash') or m.group(3) or ''
+  except Exception:
+    pass
+  return None
+
+
+def _vk_tokens(oid, vid, h, referer):
+  """Анонімні токени VK Video: спершу login.vk.ru (як робить сам плеєр), потім той, що лежить у сторінці video_ext.php."""
+  try:
+    r = http_post('https://login.vk.ru/?act=get_anonym_token', data={
+      'client_secret': 'QbYic1K3lEV5kTGiqlq2', 'client_id': '6287487', 'scopes': 'audio_anonymous,video_anonymous,photos_anonymous,profile_anonymous',
+      'isApiOauthAnonymEnabled': 'false', 'version': '1', 'app_id': '6287487'}, headers=VK_HDRS, timeout=10, retries=1)
+    tok = ((r.json() or {}).get('data') or {}).get('access_token')
+    if tok:
+      yield tok
+  except Cancelled:
+    raise
+  except Exception:
+    pass
+  page = http_get(f'https://vk.ru/video_ext.php?oid={oid}&id={vid}' + (f'&hash={h}' if h else ''), headers={'Referer': referer or 'https://vk.ru/'}, timeout=10, retries=1).text
+  m = re.search(r'"access_token"\s*:\s*"(anonym\.[^"]+)"', page)
+  if m:
+    yield m.group(1)
+
+
+def vk_api_links(iframe_url, referer):
+  """Новий вбудований плеєр VK: mp4/HLS приходять не в сторінці, а з api.vk.ru video.getEmbed (анонімний токен). Посилання прив'язані до IP."""
+  ids = _vk_ids(iframe_url)
+  if not ids:
+    return None
+  oid, vid, h = ids
+  last = 'немає токена'
+  for tok in _vk_tokens(oid, vid, h, referer):
+    r = http_post(VK_EMBED_API, data={'owner_id': oid, 'video_id': vid, 'hash': h, 'partner_name': '', 'ref_url': referer or '', 'track_code': '', 'access_token': tok},
+                  headers=VK_HDRS, timeout=12, retries=1)
+    try:
+      j = r.json()
+    except Exception:
+      last = 'відповідь не JSON (HTTP %s)' % r.status_code
+      continue
+    err = j.get('error') or {}
+    resp = j.get('response') or {}
+    if err or resp.get('error_code'):
+      last = str(err.get('error_msg') or resp.get('error_message') or err.get('error_code') or resp.get('error_code'))
+      continue
+    f = (resp.get('video') or {}).get('files') or {}
+    links = {}
+    for k, u in f.items():
+      m = re.match(r'mp4_(\d+)$', k)
+      if m and isinstance(u, str) and u.startswith('http'):
+        links[m.group(1) + 'p'] = u
+    if not links:
+      hu = f.get('hls') or f.get('hls_fmp4')
+      if hu:
+        links = _hls_to_links(hu, VK_HDRS)
+    if links:
+      return dict(sorted(links.items(), key=lambda kv: -int(kv[0][:-1]))), dict(VK_HDRS), None
+    last = 'у відповіді немає відео (приватне чи видалене?)'
+  raise RuntimeError('VK: ' + last)
+
+
 def vk_links(iframe_url, referer, html=None):
   """VK/OK-відео (vk.ru/video_ext.php): шукаємо в сторінці mp4 за якостями та HLS (okcdn). Посилання прив'язані до IP — беремо з телефона."""
   url = 'https:' + iframe_url if iframe_url.startswith('//') else iframe_url
   hdrs = {'Referer': 'https://vk.ru/', 'Origin': 'https://vk.ru'}
+  api_err = None
   if html is None:
+    try:
+      res = vk_api_links(iframe_url, referer)
+      if res:
+        return res
+    except Cancelled:
+      raise
+    except Exception as ex:
+      api_err = ex
     html = http_get(url, headers={'Referer': referer}, timeout=10, retries=1).text
   t = _expand_page(html)
   links = {}
@@ -2509,7 +2597,14 @@ def vk_links(iframe_url, referer, html=None):
     for q, u in _hls_to_links(hu, hdrs).items():
       links.setdefault(q, u)
   if not links:
-    links, h2, sk = generic_links(iframe_url, referer)
+    try:
+      links, h2, sk = generic_links(iframe_url, referer)
+    except Cancelled:
+      raise
+    except Exception:
+      if api_err:
+        raise api_err
+      raise
     return links, h2, sk
   return links, hdrs, skips_anywhere(html, url)
 
@@ -16260,7 +16355,7 @@ document.addEventListener('click', ev => {
   if (!f) return;
   if (el.tagName === 'A') return;
   if (ev.target.closest('label[for]') && !ev.target.closest('label[for]').dataset.act) return;  // <label for=…> (вибір файлу) має спрацювати рідною дією
-  if ((el.dataset.act === 'sktog' || el.dataset.act === 'istog' || el.dataset.act === 'ovtog') && ev.target.closest('.sw')) return;
+  if ((el.dataset.act === 'sktog' || el.dataset.act === 'istog' || el.dataset.act === 'ovtog' || el.dataset.act === 'cutog') && ev.target.closest('.sw')) return;  // cutog: клік по перемикачу «Власний курсор» не скасовується
   ev.preventDefault();
   f(el, ev);
 });
