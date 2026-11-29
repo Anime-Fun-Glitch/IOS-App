@@ -2516,14 +2516,21 @@ def _vk_ids(url):
   return None
 
 
+VK_TOK = {'t': None, 'at': 0}
+
+
 def _vk_tokens(oid, vid, h, referer):
   """Анонімні токени VK Video: спершу login.vk.ru (як робить сам плеєр), потім той, що лежить у сторінці video_ext.php."""
+  if VK_TOK['t'] and time.time() - VK_TOK['at'] < 6 * 3600:  # токен живе довго — не просимо новий щоразу
+    yield VK_TOK['t']
+    VK_TOK['t'] = None  # якщо дійшли сюди — кешований не підійшов
   try:
     r = http_post('https://login.vk.ru/?act=get_anonym_token', data={
       'client_secret': 'QbYic1K3lEV5kTGiqlq2', 'client_id': '6287487', 'scopes': 'audio_anonymous,video_anonymous,photos_anonymous,profile_anonymous',
       'isApiOauthAnonymEnabled': 'false', 'version': '1', 'app_id': '6287487'}, headers=VK_HDRS, timeout=10, retries=1)
     tok = ((r.json() or {}).get('data') or {}).get('access_token')
     if tok:
+      VK_TOK.update(t=tok, at=time.time())
       yield tok
   except Cancelled:
     raise
@@ -2679,6 +2686,202 @@ def cvh_links(iframe_url, referer):
   raise RuntimeError('CVH: не вдалося отримати джерела' + (f' ({last})' if last else ''))
 
 
+# ───── Alloha (alloha.yani.tv та дзеркала): сторінка плеєра → POST /bnsi/movies/{id} → HLS за якостями ─────
+def _al_perm_b(s):  # відновлення рядка з мета-тега: три «перемішування» символів (див. Jb → Jk → JQ у плеєрі)
+  n = len(s)
+  if n <= 1:
+    return s
+  L = 0
+  while (1 << L) < n:
+    L += 1
+  K = [0] * (L + 1)
+  for i in range(n):
+    K[i.bit_length()] += 1
+  W, c = [None] * (L + 1), 0
+  for u in range(L, -1, -1):
+    W[u] = s[c:c + K[u]]
+    c += K[u]
+  N, out = [0] * (L + 1), []
+  for m in range(n):
+    d = m.bit_length()
+    out.append(W[d][N[d]])
+    N[d] += 1
+  return ''.join(out)
+
+
+def _al_perm_k(s):
+  n = len(s)
+  if n <= 1:
+    return s
+  L = 0
+  while (1 << L) < n:
+    L += 1
+
+  def tz(m):
+    if m == 0:
+      return L
+    y = 0
+    while not m & 1:
+      y += 1
+      m >>= 1
+    return y
+  K = [0] * (L + 1)
+  for i in range(n):
+    K[tz(i)] += 1
+  W, c = [None] * (L + 1), 0
+  for u in range(L + 1):
+    W[u] = s[c:c + K[u]]
+    c += K[u]
+  N, out = [0] * (L + 1), []
+  for m in range(n):
+    d = tz(m)
+    out.append(W[d][N[d]])
+    N[d] += 1
+  return ''.join(out)
+
+
+def _al_perm_q(s):
+  n = len(s)
+  if n <= 1:
+    return s
+
+  def prime(x):
+    if x < 2:
+      return False
+    if x % 2 == 0:
+      return x == 2
+    i = 3
+    while i * i <= x:
+      if x % i == 0:
+        return False
+      i += 2
+    return True
+  p = max(2, n + 1)
+  while not prime(p):
+    p += 1
+  seen, order, w = [False] * n, [], 0
+  while len(order) < n:
+    w = (w + 2) % p
+    if w < n and not seen[w]:
+      order.append(w)
+      seen[w] = True
+  t = [''] * n
+  for i in range(n):
+    t[order[i]] = s[i]
+  return ''.join(t)
+
+
+def _al_borth(meta):
+  """Заголовок Borth: «відбиток клієнта (sha256)|розкодований токен із <meta name=viewporti>». Відбиток сервер перевірити не може — генеруємо стабільний."""
+  fp = hashlib.sha256(('Mozilla/5.0||Europe/Kyiv||uk||8||' + 'anisyns').encode()).hexdigest()
+  tok = _al_perm_q(_al_perm_k(_al_perm_b(meta)))
+  return fp + '|' + tok
+
+
+AL_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
+
+
+def _al_skips(raw, iframe_url):
+  sk = {}
+  try:
+    qs = parse_qs(urlparse(iframe_url).query)
+    sb = (qs.get('skip_button') or [''])[0]
+    if sb:
+      sk = parse_skip_button(sb) or {}
+  except Exception:
+    sk = {}
+  rngs = []
+  for part in str(raw or '').split(','):
+    m = re.match(r'^\s*(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\s*$', part)
+    if m:
+      rngs.append([float(m.group(1)), float(m.group(2))])
+  if rngs:
+    sk = {}
+    for a, b in rngs:
+      if 'opening' not in sk and a < 600:
+        sk['opening'] = [a, b]
+      elif 'ending' not in sk and a >= 600:
+        sk['ending'] = [a, b]
+  return sk
+
+
+def alloha_links(iframe_url, referer):
+  url = 'https:' + iframe_url if iframe_url.startswith('//') else iframe_url
+  u = urlparse(url)
+  origin = f'{u.scheme}://{u.netloc}'
+  ref0 = referer or 'https://yummyani.me/'
+  html, last = '', None
+  for ref in dict.fromkeys([ref0, ref0.replace('://yummyani.me', '://old.yummyani.me'), 'https://old.yummyani.me/']):
+    try:
+      r = http_get(url, headers={'Referer': ref, 'User-Agent': AL_UA, 'Accept': 'text/html,application/xhtml+xml'}, timeout=12, retries=1)
+      html = r.text
+    except Cancelled:
+      raise
+    except Exception as ex:
+      last = str(ex)
+      continue
+    if 'userParam' in html and '"active"' in html:
+      break
+    last = 'плеєр не віддав контент (домен/реферер не дозволені?)'
+  if 'userParam' not in html:
+    raise RuntimeError('Alloha: ' + (last or 'порожня сторінка'))
+
+  def g(rx):
+    m = re.search(rx, html)
+    return m.group(1) if m else ''
+  token = g(r"userParam\s*=\s*\{[^}]*?token:\s*'([^']+)'")
+  ref_t = g(r"refToken:\s*'([^']*)'")
+  lid = g(r"loadId:\s*'([^']*)'")
+  fid = g(r'"active":\{"id":(\d+)')
+  meta = g(r'<meta name="viewporti" content="([^"]+)"')
+  if not (token and fid):
+    raise RuntimeError('Alloha: у сторінці немає токена чи ідентифікатора серії')
+  body = [('token', token), ('av1', 'false'), ('autoplay', '0')]
+  if ref_t:
+    body.append(('_ref', ref_t))
+  if lid:
+    body.append(('lid', lid))
+  body += [('audio', ''), ('subtitle', '')]
+  path = '/bnsi/trailers/' if re.search(r'"type":"trailer"', html[:20000]) else '/bnsi/movies/'
+  base_h = {'Referer': url, 'Origin': origin, 'User-Agent': AL_UA, 'X-Requested-With': 'XMLHttpRequest', 'Accept': '*/*'}
+  j, err = None, None
+  for with_b in ([True, False] if meta else [False]):
+    h = dict(base_h)
+    if with_b:
+      try:
+        h['Borth'] = _al_borth(meta)
+      except Exception:
+        continue
+    try:
+      r = http_post(origin + path + fid, data=body, headers=h, timeout=15, retries=1)
+      j = r.json()
+      if isinstance(j, dict) and j.get('hlsSource'):
+        break
+      err = 'відповідь без відео (HTTP %s)' % r.status_code
+    except Cancelled:
+      raise
+    except Exception as ex:
+      err = str(ex)[:120]
+    j = None
+  if not j:
+    raise RuntimeError('Alloha: ' + (err or 'порожня відповідь'))
+  srcs = j.get('hlsSource') or []
+  qd = {}
+  for src in srcs:  # перша доріжка (озвучка за замовчуванням) — повний набір якостей
+    for q, link in (src.get('quality') or {}).items():
+      m = re.match(r'^(\d+)', str(q))
+      if m and isinstance(link, str) and link.startswith('http'):
+        qd.setdefault(m.group(1) + 'p', link)
+    if qd:
+      break
+  if not qd:
+    raise RuntimeError('Alloha: немає посилань на відео')
+  links = dict(sorted(qd.items(), key=lambda kv: -int(kv[0][:-1])))
+  hdrs = {'Referer': origin + '/', 'Origin': origin, 'User-Agent': AL_UA}
+  return links, hdrs, _al_skips(j.get('skipTime'), url)
+
+
+
 def player_links(name, iframe, referer):
   """Вибір розбору за плеєром (назва або хост iframe). Щоб додати новий плеєр — допишіть гілку сюди."""
   nl, host = (name or '').lower(), _host_of(iframe)
@@ -2686,12 +2889,14 @@ def player_links(name, iframe, referer):
     return 'kodik'
   if 'cvh' in nl or 'cdnvideohub' in host or 'cvh' in iframe.lower():
     return cvh_links(iframe, referer) + (None,)
+  if 'allo' in nl or 'aloha' in nl or re.search(r'(^|\.)(alloha\.[a-z]+|yani\.tv)$', host):
+    return alloha_links(iframe, referer) + (None,)
   if nl in ('vk', 'vkvideo') or 'vk' in nl.split() or re.search(r'(^|\.)(vk\.(ru|com)|vkvideo\.ru|ok\.ru)$', host):
     return vk_links(iframe, referer) + (None,)
   return generic_links(iframe, referer) + (None,)
 
 
-def resolve_players(players, referer, base_skips=None, limits=(22, 5)):
+def resolve_players(players, referer, base_skips=None, limits=(22, 2.5)):
   """players: [(назва, iframe)]. Опитує всі плеєри паралельно й бере найкращу якість із усіх.
   Повертає {'links': {q: url}, 'hdrs': {q: заголовки}, 'players': {q: назва}}."""
   _stage('Отримую посилання на відео…')
@@ -15375,7 +15580,7 @@ const A = {
   pset() { const m = $('#pset'); if (!m.classList.contains('hide')) { m.classList.add('hide'); return; } psTouch(); psPaint(); m.classList.remove('hide'); psPlace(); vcShow(); },
   psclose() { $('#pset').classList.add('hide'); },
   psdub(el) { const it = item(S.cur.id); const p = psEnsure(S.cur.id); const v = el.dataset.v; p.dub = v === it.dubbing ? null : v; psTouch(); $('#pset').classList.add('hide'); psReplay(); },
-  psq(el) { const p = psEnsure(S.cur.id); p.q = el.dataset.v; psTouch(); $('#pset').classList.add('hide'); psReplay(); },
+  psq(el) { const p = psEnsure(S.cur.id); p.q = el.dataset.v; psTouch(); $('#pset').classList.add('hide'); psReplay(true); },
   pssp(el) { const p = psEnsure(S.cur.id); p.speed = Number(el.dataset.v); psTouch(); psSpeedApply(); psPaint(); },
   async pssave() {
     const id = S.cur.id, it = item(id), p = psGet(id); if (!it || !p) return;
@@ -16674,9 +16879,9 @@ function psPlace() {  // меню стоїть над кнопкою-шесте�
 }
 window.addEventListener('resize', () => psPlace());
 const qNum = q => parseInt(String(q || '').replace(/\D/g, ''), 10) || 0;
-function psReplay() { if (!S.cur) return; const t = V.currentTime || 0; play(S.cur.id, S.cur.n, t > 3 ? t : 0); }
+function psReplay(soft) { if (!S.cur) return; const t = V.currentTime || 0; play(S.cur.id, S.cur.n, t > 3 ? t : 0, false, !!soft && V.readyState > 1); }
 let PRET = 0;
-async function play(id, n, startT, _retry) {
+async function play(id, n, startT, _retry, soft) {
   if (PCPIP.on) { if (PCPIP.hooked) { PCPIP.loading = true; pcPipSend({t: 'loading'}); } else { pcPost('pipclose'); pcPipEnd(false, false); } }  // PiP на ПК: нова серія одразу йде у вікно PiP
   if (!V.parentNode && V.__par) { try { V.__par.insertBefore(V, V.__nx || null); } catch (e) {} }
   if (!_retry) PRET = 0;
@@ -16693,9 +16898,9 @@ async function play(id, n, startT, _retry) {
   applyPlayerMode(); setNowPlaying(it, e, n);
   $('#ptitle').innerHTML = `Серія ${esc(n)}<small>${esc(it.title)}</small>`;
   syncAuto(); skips = {}; skDone = {}; skSoft = null; skEnded = false; skBack = null; pReset(); paintMarks(); skipBtn(null);
-  plLd(true);  // поки відео не готове: ховаємо плей/перемотку, серії — більші по боках
-  const msg = $('#pmsg'); msg.classList.remove('hide'); msg.innerHTML = ico('hourglass') + 'Готую відео…';
-  V.pause(); V.removeAttribute('src'); V.load();
+  if (!soft) plLd(true);  // поки відео не готове: ховаємо плей/перемотку, серії — більші по боках
+  const msg = $('#pmsg'); msg.classList.remove('hide'); msg.innerHTML = ico('hourglass') + (soft ? 'Змінюю якість…' : 'Готую відео…');
+  if (!soft) { V.pause(); V.removeAttribute('src'); V.load(); }  // зміна якості: стара картинка йде, доки нова не готова
   pMarked = !!(e && e.watched); pSaveT = 0;
   try {
     let s = null, lastEr = null;
@@ -16714,6 +16919,7 @@ async function play(id, n, startT, _retry) {
     skips = s.skips || {}; skDone = {}; paintMarks();
     Object.assign(PS_INFO, {id, n, quals: s.quals || [], dub: s.dub || '', dq: s.dq || null, q: s.quality || null}); psTouch(); if (!$('#pset').classList.contains('hide')) psPaint();
     if (s.skips_pending) pollSkips(id, n);
+    if (soft) { msg.classList.add('hide'); try { V.pause(); } catch (er) {} }
     V.src = s.url; volRestore(); psSpeedApply();
     const nx2 = it.episodes[it.episodes.findIndex(x => x.n === n) + 1]; if (nx2 && !nx2.downloaded) warm(id, nx2.n, ((psGet(id) || {}).dub) || it.dubbing);
     const resume = startT > 1 ? startT : (e && e.pos > 5 && !e.watched ? e.pos : 0);
