@@ -2773,12 +2773,13 @@ def _al_perm_q(s):
 
 def _al_borth(meta):
   """Заголовок Borth: «відбиток клієнта (sha256)|розкодований токен із <meta name=viewporti>». Відбиток сервер перевірити не може — генеруємо стабільний."""
-  fp = hashlib.sha256(('Mozilla/5.0||Europe/Kyiv||uk||8||' + 'anisyns').encode()).hexdigest()
+  fp = '85acb582476186d3dfbe679f43deffbc734c40591b8a6f6e58e7948ebbb80551'  # відбиток реального браузера з HAR (Chrome/Windows)
   tok = _al_perm_q(_al_perm_k(_al_perm_b(meta)))
   return fp + '|' + tok
 
 
-AL_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
+AL_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0'
+AL_TRACE = []
 
 
 def _al_skips(raw, iframe_url):
@@ -2806,6 +2807,15 @@ def _al_skips(raw, iframe_url):
 
 
 def alloha_links(iframe_url, referer):
+  AL_TRACE[:] = ['iframe: ' + iframe_url[:160], 'referer: ' + str(referer)[:80]]
+  try:
+    PL_ERRS['alloha_trace'] = AL_TRACE
+  except Exception:
+    pass
+  return _alloha_links(iframe_url, referer)
+
+
+def _alloha_links(iframe_url, referer):
   url = 'https:' + iframe_url if iframe_url.startswith('//') else iframe_url
   u = urlparse(url)
   origin = f'{u.scheme}://{u.netloc}'
@@ -2815,10 +2825,12 @@ def alloha_links(iframe_url, referer):
     try:
       r = http_get(url, headers={'Referer': ref, 'User-Agent': AL_UA, 'Accept': 'text/html,application/xhtml+xml'}, timeout=12, retries=1)
       html = r.text
+      AL_TRACE.append('page %s: HTTP %s, %d байт, userParam=%s' % (ref[:40], r.status_code, len(html), 'userParam' in html))
     except Cancelled:
       raise
     except Exception as ex:
       last = str(ex)
+      AL_TRACE.append('page помилка: ' + last[:120])
       continue
     if 'userParam' in html and '"active"' in html:
       break
@@ -2834,6 +2846,7 @@ def alloha_links(iframe_url, referer):
   lid = g(r"loadId:\s*'([^']*)'")
   fid = g(r'"active":\{"id":(\d+)')
   meta = g(r'<meta name="viewporti" content="([^"]+)"')
+  AL_TRACE.append('token=%s fid=%s meta=%s lid=%s' % (bool(token), fid, bool(meta), bool(lid)))
   if not (token and fid):
     raise RuntimeError('Alloha: у сторінці немає токена чи ідентифікатора серії')
   body = [('token', token), ('av1', 'false'), ('autoplay', '0')]
@@ -2854,6 +2867,7 @@ def alloha_links(iframe_url, referer):
         continue
     try:
       r = http_post(origin + path + fid, data=body, headers=h, timeout=15, retries=1)
+      AL_TRACE.append('bnsi Borth=%s: HTTP %s %s' % (with_b, r.status_code, (r.text or '')[:160].replace('\n', ' ')))
       j = r.json()
       if isinstance(j, dict) and j.get('hlsSource'):
         break
@@ -2955,6 +2969,10 @@ def resolve_players(players, referer, base_skips=None, limits=(22, 2.5)):
       if q not in out['links']:
         out['links'][q], out['hdrs'][q], out['players'][q] = u, h, name
   out['pinfo'] = ' | '.join(info)
+  try:
+    PL_ERRS['_last'] = {'t': time.strftime('%H:%M:%S'), 'players': [[n_, (i_ or '')[:160]] for n_, i_ in players], 'result': out['pinfo']}
+  except Exception:
+    pass
   if not out['links']:
     raise RuntimeError('Не вдалося отримати відео. ' + '; '.join(errs)[:300])
   return out
