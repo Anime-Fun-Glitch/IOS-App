@@ -2896,6 +2896,9 @@ def player_links(name, iframe, referer):
   return generic_links(iframe, referer) + (None,)
 
 
+PL_ERRS = {}  # остання помилка кожного плеєра (діагностика: /api/dbgplayers)
+
+
 def resolve_players(players, referer, base_skips=None, limits=(22, 2.5)):
   """players: [(назва, iframe)]. Опитує всі плеєри паралельно й бере найкращу якість із усіх.
   Повертає {'links': {q: url}, 'hdrs': {q: заголовки}, 'players': {q: назва}}."""
@@ -2914,6 +2917,7 @@ def resolve_players(players, referer, base_skips=None, limits=(22, 2.5)):
     except Cancelled:
       raise
     except Exception as ex:
+      PL_ERRS[name] = {'t': time.strftime('%H:%M:%S'), 'iframe': iframe[:300], 'err': str(ex)[:400]}
       return name, None, str(ex)
 
   # Чекаємо плеєри не довше за ліміт: після першої успішної відповіді — ще кілька секунд решті, повільні відкидаємо.
@@ -8440,6 +8444,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(api_jobs())
       if p == '/api/notifs':
         return self._json(api_notifs())
+      if p == '/api/dbgplayers':
+        return self._json(PL_ERRS)
       if p == '/api/net':
         return self._json({**net_state(), 'mobile_ok': SETTINGS['mobile_download'], 'captured': screen_captured()})
       if p == '/api/storage':
