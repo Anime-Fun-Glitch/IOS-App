@@ -71,6 +71,13 @@ def main():
     import anime_app
     anime_app.BASE_DIR = d
     anime_app.PC_APP = True
+    try:  # порт і ключ запуску дає вікно: без ключа сервер нікому, крім вікна, не відповідає (у браузері не відкрити)
+        if '--port' in sys.argv:
+            anime_app.PORT = int(sys.argv[sys.argv.index('--port') + 1])
+        if '--key' in sys.argv:
+            anime_app.PC_KEY = sys.argv[sys.argv.index('--key') + 1]
+    except Exception:
+        pass
     anime_app.BROWSER_PROVIDER['fn'] = lambda url, ext=False: (webbrowser.open(url), {'ok': True})[1]  # зовнішні сайти — у браузері за замовчуванням
     anime_app.start()
     threading.Event().wait()

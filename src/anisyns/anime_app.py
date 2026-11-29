@@ -20,8 +20,9 @@ import subprocess
 import sys
 import threading
 import time
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlparse
 
 import requests
 
@@ -33,6 +34,7 @@ QUALITIES = ['1080p', '720p', '480p', '360p']
 MAX_WORKERS = 12
 BASE_DIR = '.'  # папка з відео, library.json і кешем обкладинок
 PORT = 8765
+PC_KEY = ''  # у ПК-версії: випадковий ключ запуску; без нього (cookie / заголовок / ?k=) сервер відповідає 403, тож у браузері програму відкрити не можна
 HOST = '127.0.0.1'
 INDEX_SERVED = [0.0]
 PULSE = [0.0]  # останній «пульс» сторінки (JS живий): якщо застосунок активний, а пульсу нема — WebView завис, обгортка його перезавантажить
@@ -129,7 +131,7 @@ body.wait .ld{opacity:1}
 body.wait .mid .cb.big{opacity:0}
 @keyframes sp{to{transform:rotate(360deg)}}
 html[data-pls=glass]{--sb:#ffffff1f;--sbd:1px solid #ffffff2e;--sr:50%;--ssh:0 6px 20px #0006,inset 0 1px 0 #ffffff33;--sbl:blur(14px);--sc:#fff;--mb:#ffffff2e;--mbd:1px solid #ffffff3d;--mr:50%;--msh:0 8px 26px #0007,inset 0 1px 0 #ffffff44;--mc:#fff;--mk:1;--lb:#ffffff26;--lbd:1px solid #ffffff47;--lr:28px;--lsh:0 10px 30px #0008,inset 0 1px 0 #ffffff4d;--lbl:blur(22px);--lc:#fff}
-html[data-pls=neon]{--sb:#7c6cff29;--sbd:1px solid #7c6cff73;--sr:16px;--ssh:none;--sbl:none;--sc:#e4e0ff;--mb:linear-gradient(145deg,#8b7bff,#4c96ff);--mbd:0;--mr:50%;--msh:0 0 0 6px #7c6cff2e,0 8px 30px #5b4cffb3,0 0 44px #4c96ff66;--mc:#fff;--mk:1.17;--lb:linear-gradient(145deg,#8b7bff,#4c96ff);--lbd:0;--lr:50%;--lsh:0 0 0 5px #7c6cff2e,0 8px 28px #5b4cffb3,0 0 36px #4c96ff55;--lbl:none;--lc:#fff}
+html[data-pls=neon]{--sb:linear-gradient(#7c6cff3a,#7c6cff3a),#0a0c17d6;--sbd:1px solid #9c8fffa6;--sr:16px;--ssh:0 4px 16px #0009;--sbl:blur(10px);--sc:#fff;--mb:linear-gradient(145deg,#8b7bff,#4c96ff);--mbd:0;--mr:50%;--msh:0 0 0 6px #7c6cff2e,0 8px 30px #5b4cffb3,0 0 44px #4c96ff66;--mc:#fff;--mk:1.17;--lb:linear-gradient(145deg,#8b7bff,#4c96ff);--lbd:0;--lr:50%;--lsh:0 0 0 5px #7c6cff2e,0 8px 28px #5b4cffb3,0 0 36px #4c96ff55;--lbl:none;--lc:#fff}
 html[data-pls=solid]{--sb:#00000066;--sbd:0;--sr:50%;--ssh:none;--sbl:blur(8px);--sc:#fff;--mb:#fff;--mbd:0;--mr:50%;--msh:0 8px 24px #0009;--mc:#0d0e13;--mk:1;--lb:#0b0c11;--lbd:2.5px solid #fff;--lr:50%;--lsh:0 8px 24px #0009;--lbl:none;--lc:#fff}
 html[data-pls] .cb:not(.big){background:var(--sb);border:var(--sbd);border-radius:var(--sr);box-shadow:var(--ssh);-webkit-backdrop-filter:var(--sbl);backdrop-filter:var(--sbl);color:var(--sc)}
 html[data-pls] .cb .i{color:inherit}
@@ -6669,15 +6671,17 @@ def _cover_dir():
   return os.path.join(BASE_DIR, 'covers')
 
 
-def _cover_path(kid, orig=False):
-  return os.path.join(_cover_dir(), re.sub(r'[^0-9a-f]', '', str(kid)) + ('_o' if orig else '') + '.jpg')
+def _cover_path(kid, orig=False, pk=''):
+  pk = re.sub(r'[^0-9]', '', str(pk or ''))[:3]
+  return os.path.join(_cover_dir(), re.sub(r'[^0-9a-f]', '', str(kid)) + ('_p' + pk if pk else '') + ('_o' if orig else '') + '.jpg')
 
 
 def _cover_view(kid, e):
   c = e.get('cover')
   if not c or not os.path.exists(_cover_path(kid)):
     return None
-  return {'on': bool(c.get('on')), 'v': int(c.get('v') or 0), 'p': c.get('p') or {}}
+  pr = [{'k': str(x.get('k')), 'p': x.get('p') or {}, 'v': int(x.get('v') or 0)} for x in (c.get('presets') or []) if isinstance(x, dict) and os.path.exists(_cover_path(kid, False, x.get('k')))]
+  return {'on': bool(c.get('on')), 'v': int(c.get('v') or 0), 'p': c.get('p') or {}, 'presets': pr, 'act': str(c.get('act') or '')}
 
 
 def api_cover(b):
@@ -6690,10 +6694,62 @@ def api_cover(b):
     if raw[:2] != b'\xff\xd8' or len(raw) > mx:
       raise ValueError('Невірне зображення.')
     return raw
+  PMAX = 8
+
+  def pcopy(src_k, dst_k):  # копіюємо пару файлів (підігнане + оригінал) між слотами; '' — активна обкладинка
+    for o in (False, True):
+      a, d = _cover_path(kid, o, src_k), _cover_path(kid, o, dst_k)
+      if os.path.exists(a):
+        shutil.copyfile(a, d + '.tmp')
+        os.replace(d + '.tmp', d)
+      elif os.path.exists(d) and o:
+        os.remove(d)
+  if b.get('del'):  # видалити пресет
+    k = re.sub(r'[^0-9]', '', str(b['del']))[:3]
+    with LOCK:
+      c = dict(e.get('cover') or {})
+      c['presets'] = [x for x in (c.get('presets') or []) if str(x.get('k')) != k]
+      if str(c.get('act') or '') == k:
+        c['act'] = ''
+      e['cover'] = c
+    for o in (False, True):
+      try:
+        os.remove(_cover_path(kid, o, k))
+      except OSError:
+        pass
+    lib_save()
+    return {'ok': True, 'cover': _cover_view(kid, e)}
+  if b.get('use'):  # зробити пресет активною обкладинкою
+    k = re.sub(r'[^0-9]', '', str(b['use']))[:3]
+    if not os.path.exists(_cover_path(kid, False, k)):
+      raise ValueError('Пресет не знайдено.')
+    with LOCK:
+      c = dict(e.get('cover') or {})
+      pm = next((x for x in (c.get('presets') or []) if str(x.get('k')) == k), {})
+    pcopy(k, '')
+    with LOCK:
+      c['v'] = int(time.time())
+      c['p'] = pm.get('p') or {'z': 1.0, 'cx': .5, 'cy': .5}
+      c['act'] = k
+      c['on'] = bool(b.get('on', True))
+      e['cover'] = c
+    lib_save()
+    return {'ok': True, 'cover': _cover_view(kid, e)}
   fit = dec(b['fit'], 900 * 1024) if b.get('fit') else None
   orig = dec(b['orig'], 4 * 1024 * 1024) if b.get('orig') else None
   if fit or orig:
     os.makedirs(_cover_dir(), exist_ok=True)
+  if fit:  # перед заміною зберігаємо чинну власну обкладинку як пресет, якщо її там ще немає
+    with LOCK:
+      c0 = dict(e.get('cover') or {})
+    if os.path.exists(_cover_path(kid)) and not c0.get('act') and not b.get('preset') and len(c0.get('presets') or []) < PMAX:
+      ks = [int(x.get('k') or 0) for x in (c0.get('presets') or [])]
+      nk = str(max(ks + [0]) + 1)
+      pcopy('', nk)
+      with LOCK:
+        c1 = dict(e.get('cover') or {})
+        c1['presets'] = (c1.get('presets') or []) + [{'k': nk, 'p': c1.get('p') or {}, 'v': int(c1.get('v') or 0)}]
+        e['cover'] = c1
   for data, fp in ((fit, _cover_path(kid)), (orig, _cover_path(kid, True))):
     if data:
       with open(fp + '.tmp', 'wb') as f:
@@ -6713,6 +6769,30 @@ def api_cover(b):
     if not os.path.exists(_cover_path(kid)):
       c['on'] = False
     e['cover'] = c
+  if fit:  # нова/оновлена обкладинка → пресет (оновлюємо вибраний або додаємо новий)
+    with LOCK:
+      c = dict(e.get('cover') or {})
+      pl = list(c.get('presets') or [])
+      k = re.sub(r'[^0-9]', '', str(b.get('preset') or ''))[:3]
+      if not k or not any(str(x.get('k')) == k for x in pl):
+        k = str(max([int(x.get('k') or 0) for x in pl] + [0]) + 1)
+        if len(pl) >= PMAX:
+          old = pl.pop(0)
+          for o in (False, True):
+            try:
+              os.remove(_cover_path(kid, o, old.get('k')))
+            except OSError:
+              pass
+        pl.append({'k': k})
+    pcopy('', k)
+    with LOCK:
+      for x in pl:
+        if str(x.get('k')) == k:
+          x['p'] = c.get('p') or {}
+          x['v'] = c.get('v') or 0
+      c['presets'] = pl
+      c['act'] = k
+      e['cover'] = c
   lib_save()
   return {'ok': True, 'cover': _cover_view(kid, e)}
 
@@ -6829,6 +6909,12 @@ def api_remove(kid):
     _rm(pf)
   _rm(_cover_path(kid))
   _rm(_cover_path(kid, True))
+  try:
+    for fn in os.listdir(_cover_dir()):
+      if fn.startswith(re.sub(r'[^0-9a-f]', '', str(kid)) + '_p'):
+        _rm(os.path.join(_cover_dir(), fn))
+  except OSError:
+    pass
   td = os.path.join(BASE_DIR, '.cache', 'thumbs')
   if os.path.isdir(td):
     for fn in os.listdir(td):
@@ -8418,7 +8504,46 @@ class Handler(BaseHTTPRequestHandler):
       return {}
 
   # ---- маршрути ----
+  def _gate(self):
+  # ПК-версія: пускаємо лише вікно програми (ключ запуску) і лише з адреси сервера
+    if not PC_KEY:
+      return True
+    try:
+      host = str(self.headers.get('Host') or '').lower()
+      if host not in ('127.0.0.1:%d' % PORT, 'localhost:%d' % PORT):
+        raise PermissionError('host')
+      if self.headers.get('X-AS-Key') == PC_KEY:
+        return True
+      ck = SimpleCookie(self.headers.get('Cookie') or '')
+      if 'asx' in ck and hmac.compare_digest(ck['asx'].value, PC_KEY):
+        return True
+      u = urlparse(self.path)
+      qs = parse_qs(u.query)
+      if self.command == 'GET' and (qs.get('k') or [''])[0] == PC_KEY:  # перший вхід вікна: ставимо cookie і прибираємо ключ з адреси
+        rest = urlencode([(a, b) for a, vs in qs.items() if a != 'k' for b in vs])
+        self.send_response(302)
+        self.send_header('Set-Cookie', 'asx=%s; Path=/; HttpOnly; SameSite=Strict' % PC_KEY)
+        self.send_header('Location', u.path + ('?' + rest if rest else ''))
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+        return False
+    except Exception:
+      pass
+    data = 'Доступ лише з програми AniSyns.'.encode('utf8')
+    try:
+      self.send_response(403)
+      self.send_header('Content-Type', 'text/plain; charset=utf-8')
+      self.send_header('Content-Length', str(len(data)))
+      self.send_header('Connection', 'close')
+      self.end_headers()
+      self.wfile.write(data)
+    except Exception:
+      pass
+    return False
+
   def do_GET(self):
+    if not self._gate():
+      return
     _inflight_run(self, self._do_GET)
 
   def _do_GET(self):
@@ -8427,7 +8552,7 @@ class Handler(BaseHTTPRequestHandler):
       q = {k: v[0] for k, v in parse_qs(u.query).items()}
       p = u.path
       if p.startswith('/cover/'):
-        fp = _cover_path(p[7:], 'o=1' in self.path)
+        fp = _cover_path(p[7:], 'o=1' in self.path, (parse_qs(urlparse(self.path).query).get('pk') or [''])[0])
         if not os.path.exists(fp):
           return self._json({'error': 'no cover'}, 404)
         with open(fp, 'rb') as f:
@@ -8517,6 +8642,8 @@ class Handler(BaseHTTPRequestHandler):
       self._safe_error(str(ex), 500)
 
   def do_POST(self):
+    if not self._gate():
+      return
     _inflight_run(self, self._do_POST)
 
   def _do_POST(self):
@@ -10239,7 +10366,7 @@ def _sync_apply_one(st, k, r):
       if st.get('sync_covers', True) and isinstance(cv, dict) and int(cv.get('v') or 0) > 0:  # без «cv» власну обкладинку не чіпаємо
         c0 = e.get('cover') or {}
         if int(cv['v']) >= int(c0.get('v') or 0) and (int(cv['v']) != int(c0.get('v') or 0) or not os.path.exists(_cover_path(kid))):
-          e['cover'] = {'on': bool(cv.get('on')), 'v': int(cv['v']), 'p': cv.get('p') if isinstance(cv.get('p'), dict) else {}}
+          e['cover'] = {'on': bool(cv.get('on')), 'v': int(cv['v']), 'p': cv.get('p') if isinstance(cv.get('p'), dict) else {}, 'presets': c0.get('presets') or []}  # пресети лишаються локальними
           threading.Thread(target=_sync_cover_pull, args=(kid, r.get('dev')), daemon=True).start()
         elif int(cv['v']) == int(c0.get('v') or 0):
           e['cover'] = {**c0, 'on': bool(cv.get('on')), 'p': cv.get('p') if isinstance(cv.get('p'), dict) else c0.get('p', {})}
@@ -11751,6 +11878,11 @@ body.pl{overflow:hidden!important}
 .lvsub{font-size:11.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mu);padding:14px 16px 6px;border-top:1px solid #ffffff12}
 .stcap{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mu);margin:22px 20px 2px}
 html[data-pc] .net:not(.offline){display:none}
+.cpr{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.cpt{position:relative;width:50px;height:75px;border-radius:9px;border:0;padding:0;background:#2b2f4d center/cover no-repeat;box-shadow:0 0 0 1.5px #ffffff2e;cursor:pointer;display:grid;place-items:center;color:var(--mu)}
+.cpt.on{box-shadow:0 0 0 3px var(--ac2)}
+.cpt i{position:absolute;right:-5px;top:-5px;width:20px;height:20px;border-radius:50%;background:#0d0e13;border:1px solid #ffffff44;color:#fff;font-style:normal;font-size:14px;line-height:18px;text-align:center}
+.cpa{background:#ffffff0f;border:1.5px dashed #ffffff40;box-shadow:none}.cpa .i{width:20px;height:20px}
 .gpx{display:flex;gap:12px;align-items:center;margin:2px 0 10px;padding:10px;background:var(--s2,#20232f);border-radius:14px}
 .gpx .th{width:38px;height:54px;border-radius:8px;background:#2b2f4d center/cover no-repeat;flex:none}
 .gpx .tx{min-width:0}.gpx .tx b{display:block;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gpx .tx span{font-size:12px;color:var(--mu)}
@@ -12369,7 +12501,7 @@ html[data-pls=solid]{--dtc:#ffffffe6;--dtr:#00000026;--dta:#0d0e13;--dtf:none;--
 #player.ld .vc .cb.sm{width:68px;height:68px;background:#ffffff14;border:1px solid #ffffff26;animation:pop .32s cubic-bezier(.2,.9,.25,1.15)}
 #player.ld .vc .cb.sm .i{width:32px;height:32px}
 html[data-pls=glass]{--sb:#ffffff1f;--sbd:1px solid #ffffff2e;--sr:50%;--ssh:0 6px 20px #0006,inset 0 1px 0 #ffffff33;--sbl:blur(14px);--sc:#fff;--mb:#ffffff2e;--mbd:1px solid #ffffff3d;--mr:50%;--msh:0 8px 26px #0007,inset 0 1px 0 #ffffff44;--mc:#fff;--mk:1;--lb:#ffffff26;--lbd:1px solid #ffffff47;--lr:28px;--lsh:0 10px 30px #0008,inset 0 1px 0 #ffffff4d;--lbl:blur(22px);--lc:#fff}
-html[data-pls=neon]{--sb:#7c6cff29;--sbd:1px solid #7c6cff73;--sr:16px;--ssh:none;--sbl:none;--sc:#e4e0ff;--mb:linear-gradient(145deg,#8b7bff,#4c96ff);--mbd:0;--mr:50%;--msh:0 0 0 6px #7c6cff2e,0 8px 30px #5b4cffb3,0 0 44px #4c96ff66;--mc:#fff;--mk:1.17;--lb:linear-gradient(145deg,#8b7bff,#4c96ff);--lbd:0;--lr:50%;--lsh:0 0 0 5px #7c6cff2e,0 8px 28px #5b4cffb3,0 0 36px #4c96ff55;--lbl:none;--lc:#fff}
+html[data-pls=neon]{--sb:linear-gradient(#7c6cff3a,#7c6cff3a),#0a0c17d6;--sbd:1px solid #9c8fffa6;--sr:16px;--ssh:0 4px 16px #0009;--sbl:blur(10px);--sc:#fff;--mb:linear-gradient(145deg,#8b7bff,#4c96ff);--mbd:0;--mr:50%;--msh:0 0 0 6px #7c6cff2e,0 8px 30px #5b4cffb3,0 0 44px #4c96ff66;--mc:#fff;--mk:1.17;--lb:linear-gradient(145deg,#8b7bff,#4c96ff);--lbd:0;--lr:50%;--lsh:0 0 0 5px #7c6cff2e,0 8px 28px #5b4cffb3,0 0 36px #4c96ff55;--lbl:none;--lc:#fff}
 html[data-pls=solid]{--sb:#00000066;--sbd:0;--sr:50%;--ssh:none;--sbl:blur(8px);--sc:#fff;--mb:#fff;--mbd:0;--mr:50%;--msh:0 8px 24px #0009;--mc:#0d0e13;--mk:1;--lb:#0b0c11;--lbd:2.5px solid #fff;--lr:50%;--lsh:0 8px 24px #0009;--lbl:none;--lc:#fff}
 html[data-pls] :is(.vc,.plpv) .cb:not(.big){background:var(--sb);border:var(--sbd);border-radius:var(--sr);box-shadow:var(--ssh);-webkit-backdrop-filter:var(--sbl);backdrop-filter:var(--sbl);color:var(--sc)}
 html[data-pls] :is(.vc,.plpv) .cb.big{background:var(--mb);border:var(--mbd);border-radius:var(--mr);box-shadow:var(--msh);color:var(--mc);width:calc(var(--bw,72px)*var(--mk));height:calc(var(--bw,72px)*var(--mk))}
@@ -12377,6 +12509,7 @@ html[data-pls] :is(.vc,.plpv) .cb.big .i{width:calc(var(--bw,72px)*var(--mk)*.47
 html[data-pls] #player.pipon .vc .cb{background:none!important;border-color:transparent!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;color:#fff!important}
 .vc #vback .i,.vc #vfwd .i{width:32px;height:32px}
 html[data-pls] :is(.vc,.plpv) .cb .i{color:inherit}
+html[data-pls=neon] :is(.vc,.plpv) .cb:not(.big) .i{filter:drop-shadow(0 1px 2px #000b)}
 html[data-pls] #player.ld .vc .cb.sm,html[data-pls] .plpv .l .cb{background:var(--lb);border:var(--lbd);border-radius:var(--lr);box-shadow:var(--lsh);-webkit-backdrop-filter:var(--lbl);backdrop-filter:var(--lbl);color:var(--lc)}
 html[data-pls] :is(.vc,.plpv) .cb{transition:transform .22s cubic-bezier(.2,.9,.3,1.35),box-shadow .35s,background .35s,filter .2s,border-color .35s,color .35s,border-radius .35s;will-change:transform}
 @media (hover:hover){html[data-pls] :is(.vc,.plpv) .cb:hover{transform:translateY(-2px) scale(1.08)!important;filter:brightness(1.18)}
@@ -12659,6 +12792,7 @@ input,select,textarea{font-size:16px}
 .gst .gl::after{content:'';position:absolute;inset:0;border-radius:inherit;background:#0006}
 .gst .gl.l1{transform:translate(6px,-6px)}
 .gst .gl.l2{transform:translate(12px,-12px)}
+.gst.g3 .gl{transform-origin:50% 0}.gst.g3 .gl.l1{transform:translate(0,-7px) scale(.94)}.gst.g3 .gl.l2{transform:translate(0,-13px) scale(.88)}  /* 3+ аніме: стопка рівно по центру, без виїзду вбік */
 .gst .gl.arch::after{background:#1a214260;-webkit-backdrop-filter:grayscale(1) brightness(.86);backdrop-filter:grayscale(1) brightness(.86)}
 .gcard .poster{box-shadow:0 0 0 1.5px #ffffff30}
 .gcard.csel .poster{box-shadow:0 0 0 3px var(--ac2)}.gcard.csel .gl{box-shadow:0 0 0 2.5px var(--ac2),0 3px 10px #0007}
@@ -12847,6 +12981,11 @@ html[data-pc] .skwrap.ui{bottom:calc(70px + var(--pcl))}html[data-pc] .skwrap.vo
 @media (max-width:430px){.tpf{width:140px}}
 html[data-pc] .tpf{width:200px;border-radius:13px}
 .tpf video{position:absolute;inset:0;visibility:hidden}.tpf canvas{position:absolute;inset:0;width:100%;height:100%;display:block;background:#05060a}
+.tpf:has(canvas.wait){background:linear-gradient(110deg,#0b0d14 30%,#1c2132 50%,#0b0d14 70%);background-size:220% 100%;animation:tpsh 1.1s linear infinite}
+.tpf canvas.wait{opacity:0}
+@keyframes tpsh{to{background-position:-220% 0}}
+.tpr{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.tpl{display:none;font-size:11.5px;font-weight:800;border-radius:99px;padding:2px 9px;color:#10131c;background:#ffb020}.tpl.on{display:inline-block}.tpl.ed{background:#38c6ff}
 html[data-pc] #stage:has(#vc.off){cursor:none}
 .osd{position:absolute;left:50%;top:18%;transform:translate(-50%,-6px) scale(.96);z-index:9;display:flex;align-items:center;gap:9px;padding:9px 16px;border-radius:14px;background:linear-gradient(135deg,#2a2e46ee,#171a29ee);border:1px solid #ffffff2a;color:#fff;font-weight:700;font-size:15px;opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
 .osd.on{opacity:1;transform:translate(-50%,0) scale(1)}.osd .i{width:20px;height:20px}
@@ -12875,6 +13014,20 @@ html[data-pc] .ec:hover{transform:translateY(-2px)}
 html[data-pc] .dvcard.dev,html[data-pc] .dvcard.dvsw,html[data-pc] .set .row,html[data-pc] .cm button{transition:background .15s,transform .15s}
 html[data-pc] .dvcard.dev:hover,html[data-pc] .dvcard.dvsw:hover{background:var(--s2);transform:translateX(2px)}
 html[data-pc] .cm button:hover,html[data-pc] .sheet .row:hover{background:#ffffff12}
+/* ПК: шторки — звичайні діалоги по центру (без свайпу): кнопка закриття, Esc, клік поза вікном */
+html[data-pc] .back-d:not(.pop){align-items:center;justify-content:center;padding:28px 24px 24px}
+html[data-pc] .back-d:not(.pop) .sheet{position:relative;width:min(600px,100%);max-height:min(86vh,860px);border-radius:20px;box-shadow:0 26px 90px #000d,0 0 0 1px #ffffff14;animation:pcdlg .22s cubic-bezier(.2,.9,.3,1.08)}
+html[data-pc] .back-d.out:not(.pop) .sheet{animation:pcdlgo .15s forwards}
+html[data-pc] .back-d:not(.pop) .grab{height:18px;cursor:default;pointer-events:none}html[data-pc] .back-d:not(.pop) .grab::before{display:none}
+html[data-pc] .back-d:not(.pop) #sb{padding:0 22px 22px}
+html[data-pc] .back-d:not(.pop) .sheet h3{padding-right:40px}
+html[data-pc] .sheet[data-kind=cedit]{max-width:none;margin:0;border-radius:20px}
+html[data-pc] .sheet[data-kind=jobs],html[data-pc] .sheet[data-kind=notifs]{width:min(680px,100%)}
+.shx{display:none}
+html[data-pc] .back-d:not(.pop) .shx{display:grid;position:absolute;right:12px;top:12px;z-index:3;width:32px;height:32px;place-items:center;border:0;border-radius:10px;background:#ffffff12;color:var(--tx,#fff);cursor:pointer;padding:0;transition:background .15s}
+html[data-pc] .back-d:not(.pop) .shx:hover{background:#ffffff26}.shx .i{width:17px;height:17px}
+@keyframes pcdlg{from{opacity:0;transform:translateY(10px) scale(.96)}}
+@keyframes pcdlgo{to{opacity:0;transform:translateY(6px) scale(.97)}}
 html[data-pc] .rgrid>*:hover{transform:translateY(-3px)}
 html[data-pc] .rgrid>*{transition:transform .2s}
 }
@@ -13039,7 +13192,7 @@ html[data-pc].pcfs .vc .sk{left:28px;right:28px}
         <button class="cb sm" data-act="pnext" aria-label="Наступна серія"><i data-ico="next"></i></button>
       </div>
       <div class="vvp hide" id="vvp"><button class="vmb" id="vmb" aria-label="Вимкнути або увімкнути звук"><i data-ico="vol"></i></button><div class="vsl" id="vsl"><input type="range" id="vvr" min="0" max="100" step="1" value="100" aria-label="Гучність"><span class="v100" id="v100"></span></div><b id="vvn">100%</b></div>
-      <div class="sk"><span id="vcur">0:00</span><div class="tr" id="vtr"><div class="tbar"><div class="tfill" id="vfill"></div></div><div class="knob" id="vknob"></div><i class="tph" id="tph"></i><div class="tpv" id="tpv"><div class="tpf"><video id="tpvv" muted playsinline preload="metadata" disablepictureinpicture></video><canvas id="tpc" width="192" height="108"></canvas></div><span id="tpt">0:00</span></div><input type="range" id="vseek" min="0" max="100000" value="0" step="1"></div><span id="vrem">0:00</span>
+      <div class="sk"><span id="vcur">0:00</span><div class="tr" id="vtr"><div class="tbar"><div class="tfill" id="vfill"></div></div><div class="knob" id="vknob"></div><i class="tph" id="tph"></i><div class="tpv" id="tpv"><div class="tpf"><video id="tpvv" muted playsinline preload="metadata" disablepictureinpicture></video><canvas id="tpc" width="192" height="108"></canvas></div><div class="tpr"><span id="tpt">0:00</span><span id="tpl" class="tpl"></span></div></div><input type="range" id="vseek" min="0" max="100000" value="0" step="1"></div><span id="vrem">0:00</span>
         <button class="xb" id="psbtn" data-act="pset" aria-label="Налаштування плеєра"><i data-ico="cog"></i></button>
         <button class="xb" id="vvol" aria-label="Гучність"><i data-ico="vol"></i></button>
         <button class="xb" id="vpip" aria-label="Картинка в картинці"><i data-ico="pip"></i></button>
@@ -13056,6 +13209,28 @@ html[data-pc].pcfs .vc .sk{left:28px;right:28px}
 <script>
 'use strict';
 const $ = (s, el = document) => el.querySelector(s);
+/* Анімація натиску трохи стискає блок: край, по якому клікнули, опиняється поза ним — браузер віддає клік батьку, і дія не спрацьовує.
+   Якщо натиснули всередині елемента (за його розміром ДО стискання), а клік прийшов предку — повторюємо клік на самому елементі. */
+(function pressFix() {
+  let pd = null;
+  const SEL = '[data-act],a[href],button,label,.card,.ep,.ec,.erm,[role=button]';
+  document.addEventListener('pointerdown', ev => {
+    if (ev.button > 0) { pd = null; return; }
+    const el = ev.target && ev.target.closest && ev.target.closest(SEL);
+    if (!el || el.disabled) { pd = null; return; }
+    const r = el.getBoundingClientRect();
+    pd = {el, l: r.left, t: r.top, r: r.right, b: r.bottom, x: ev.clientX, y: ev.clientY};
+  }, true);
+  document.addEventListener('click', ev => {
+    const d = pd; pd = null;
+    if (!d || !ev.isTrusted || !d.el.isConnected) return;
+    if (d.el.contains(ev.target) || !ev.target.contains || !ev.target.contains(d.el)) return;  // клік дійшов куди треба або зовсім не туди
+    if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 10) return;  // це було перетягування
+    if (ev.clientX < d.l - 1 || ev.clientX > d.r + 1 || ev.clientY < d.t - 1 || ev.clientY > d.b + 1) return;
+    ev.stopImmediatePropagation(); ev.preventDefault();
+    d.el.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, view: window, clientX: ev.clientX, clientY: ev.clientY, shiftKey: ev.shiftKey, ctrlKey: ev.ctrlKey, metaKey: ev.metaKey, altKey: ev.altKey}));
+  }, true);
+})();
 (function () {  // заставка йде, поки застосунок не готовий: налаштування, бібліотека, безпечні зони — інтерфейс підлаштовується під нею, а не після
   const t0 = Date.now();
   function chk() {
@@ -13345,7 +13520,8 @@ function tabsHTML(cur) {
 }
 fillIcons();
 const SCR = {}, SCRHH = {};  // збережена прокрутка списків (бібліотека, група, пошук…) — щоб після закриття аніме лишатись там, де були
-window.addEventListener('hashchange', () => {
+window.addEventListener('hashchange', ev => {
+  try { S.prevH = new URL(ev.oldURL).hash || ''; } catch (e) { S.prevH = ''; }
   if (S.lastRender) { SCR[S.lastRender] = window.scrollY; SCRHH[S.lastRender] = !!S.hdrHide; }
   const rr = route(); S.dtab = (rr.name === 'detail' && S.dtabMap[rr.id]) || 'eps'; S.sel.clear(); S.selMode = false; S.descOpen = false; fx(); render();
   const key = rr.name + ':' + (rr.id || ''), y = rr.name !== 'detail' && SCR[key];
@@ -13502,7 +13678,12 @@ function render() {
   if (['home', 'search', 'new'].includes(r.name)) { S.lastList = r.name; S.listFresh = true; }
   if (dit) {  // з якої вкладки відкрили аніме — на ній і лишаємось (також після «Додати в бібліотеку» та перезавантаження)
     let om = {}; try { om = JSON.parse(sessionStorage.getItem('origTab') || '{}'); } catch (e) {}
-    if (!om[r.id] || S.listFresh) { S.listFresh = false; om[r.id] = dit.temp ? (S.lastList === 'new' ? 'new' : 'search') : (S.lastList || 'home'); try { sessionStorage.setItem('origTab', JSON.stringify(om)); } catch (e) {} }
+    if (!om[r.id] || S.listFresh) {
+      const pm = /^#\/a\/(\w+)/.exec(S.prevH || ''), pg = /^#\/g\//.test(S.prevH || '');
+      S.listFresh = false;
+      om[r.id] = (pm && pm[1] !== r.id && om[pm[1]]) ? om[pm[1]] : pg ? 'home' : (pm && pm[1] !== r.id && item(pm[1]) && !dit.temp) ? (item(pm[1]).temp ? 'search' : 'home') : dit.temp ? (S.lastList === 'new' ? 'new' : 'search') : (S.lastList || 'home');  // «пов'язане» з аніме з бібліотеки лишає вкладку батьківського аніме, а не перескакує на «Пошук»
+      try { sessionStorage.setItem('origTab', JSON.stringify(om)); } catch (e) {}
+    }
     S.origTab = om[r.id] || (dit.temp ? 'search' : 'home');
   }
   const tab = r.name === 'detail' ? S.origTab : r.name === 'storage' ? 'settings' : r.name === 'group' ? 'home' : r.name === 'remote' ? 'devices' : r.name;
@@ -14371,7 +14552,7 @@ function cardHTML(it, i, demo, go, G) {
   const layers = G ? lay(rest[1], 'l2') + lay(rest[0], 'l1') : '';
   const ttl = G ? (gname(G.m) || lname(it)) : lname(it);
   return `<${dv ? 'div' : 'a'} class="card${G ? ' gcard' : ''}${arch ? ' arch' : ''}${ENTER ? ' enter' : ''}${reo ? ' reo' : ''}${SEL ? ' csel' : ''}${V.title && !(G && V.gtitle === false) ? '' : ' hidet'}" data-id="${key}"${G ? ` data-gid="${esc(G.g)}"` : ''} ${go ? 'data-act="gmopen"' : G ? (reo ? '' : 'data-act="gopen"') : dv ? '' : `href="#/a/${it.id}"`} style="--i:${Math.min(i || 0, 12)}">
-    ${G ? `<div class="gst">${layers}` : ''}<div class="poster""${reo ? ' data-act="csel"' : ''}${demo ? ` style="background-image:linear-gradient(160deg,${it.hue})"` : p ? ` style="background-image:url('${esc(p)}'),linear-gradient(160deg,#2b2f4d,#171926)"` : ''}>
+    ${G ? `<div class="gst${rest.length >= 2 ? ' g3' : ''}">${layers}` : ''}<div class="poster""${reo ? ' data-act="csel"' : ''}${demo ? ` style="background-image:linear-gradient(160deg,${it.hue})"` : p ? ` style="background-image:url('${esc(p)}'),linear-gradient(160deg,#2b2f4d,#171926)"` : ''}>
       ${ejb}
       ${arch && !reo ? `<i class="seen">${ico('check')}</i>` : ''}
       ${reo ? `<span class="cks">${SEL ? ico('check') : ''}</span>` : ''}
@@ -14901,7 +15082,7 @@ function renderSheet() {
   const keepVal = $('#addurl') ? $('#addurl').value : null;
   const sh = $('#layer .sheet');
   if (!sh || sh.dataset.kind !== s.kind || $('#layer .back-d.out')) {
-    $('#layer').innerHTML = `<div class="back-d${s.kind === 'cmenu' || s.kind === 'dmenu' ? ' pop' : ''}" data-act="backdrop"><div class="sheet" data-sheet data-kind="${s.kind}"><div class="grab"></div><div id="sb">${inner}</div></div></div>`;
+    $('#layer').innerHTML = `<div class="back-d${s.kind === 'cmenu' || s.kind === 'dmenu' ? ' pop' : ''}" data-act="backdrop"><div class="sheet" data-sheet data-kind="${s.kind}"><button class="shx" data-act="dlg-no" aria-label="Закрити" title="Закрити (Esc)">${ico('close')}</button><div class="grab"></div><div id="sb">${inner}</div></div></div>`;
     lockScroll(true);
     if (s.kind === 'cmenu' || s.kind === 'dmenu') placePop(s.rect, s.kind === 'dmenu' ? 268 : 0);
   } else {
@@ -15384,6 +15565,7 @@ function ceditHTML(s) {
     <p style="color:var(--mu);font-size:12px;margin:6px 2px 0">Лише в бібліотеці. Порожнє поле — оригінальна назва.</p>
     <div class="cet">Обкладинка</div>
     <div class="ceps">${mini('std', stdBg, 'Стандартна')}${mini('cus', cusBg, 'Своя', s.cov.has ? `<div class="cesub"><label class="cepl" for="cefile">Замінити</label><button data-act="cefit">Підігнати</button></div>` : '')}</div>
+    ${(() => { const pr = (it.cover && it.cover.presets) || []; if (!pr.length && !s.cov.has) return ''; return `<div class="cet">Пресети обкладинок</div><div class="cpr">${pr.map(x => `<button class="cpt${s.cov.pk === x.k ? ' on' : ''}" data-act="cepre" data-k="${x.k}" style="background-image:url('/cover/${esc(s.id)}?pk=${x.k}&v=${x.v || 0}')"><i data-act="cepdel" data-k="${x.k}" title="Видалити пресет">×</i></button>`).join('')}${pr.length < 8 ? `<label class="cpt cpa" for="cefile" title="Додати нову обкладинку">${ico('plus')}</label>` : ''}</div><p style="color:var(--mu);font-size:12px;margin:6px 2px 0">Кожна збережена «Своя» обкладинка стає пресетом — торкніться, щоб швидко перемкнутись.</p>`; })()}
     <div class="cet">Підпис сезону</div>
     <div class="seg">${[['auto', 'Авто' + (seasonAuto(it) ? ' · ' + seasonAuto(it) : '')], ['own', 'Свій'], ['none', 'Без']].map(([m, tt]) => `<button data-act="cesn" data-m="${m}" class="${s.sn.m === m ? 'on' : ''}">${tt}</button>`).join('')}</div>
     ${s.sn.m === 'own' ? `<div class="cenum"><button data-act="cenum" data-d="-1">−</button><input class="in" id="cenum" type="number" min="1" max="30" inputmode="numeric" value="${s.sn.n}"><button data-act="cenum" data-d="1">+</button></div>` : ''}
@@ -15397,7 +15579,7 @@ function ceLive() {  // миттєве оновлення підписів на 
 }
 function ceImgReady(s) {
   if (s.cov.img) return Promise.resolve(s.cov.img);
-  return new Promise((res, rej) => { const im = new Image(); im.onload = () => { s.cov.img = im; res(im); }; im.onerror = rej; im.src = s.cov.orig || `/cover/${s.id}?o=1&v=${((item(s.id) || {}).cover || {}).v || 0}`; });
+  return new Promise((res, rej) => { const im = new Image(); im.onload = () => { s.cov.img = im; res(im); }; im.onerror = rej; im.src = s.cov.orig || `/cover/${s.id}?o=1${s.cov.pk && s.cov.use ? '&pk=' + s.cov.pk : ''}&v=${((item(s.id) || {}).cover || {}).v || 0}`; });
 }
 function ceRegion(im, z, cx, cy) {  // ділянка оригіналу 2:3, яку видно в картці: z — масштаб, (cx, cy) — центр у частках зображення
   const iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height;
@@ -15424,7 +15606,7 @@ async function ceLoadFile(f) {
     const orig = cv.toDataURL('image/jpeg', .9), img2 = new Image();
     await new Promise((res, rej) => { img2.onload = res; img2.onerror = rej; img2.src = orig; });
     if (S.sheet !== s) return;
-    s.cov.orig = orig; s.cov.img = img2; s.cov.p = {z: 1, cx: .5, cy: .5};
+    s.cov.orig = orig; s.cov.img = img2; s.cov.p = {z: 1, cx: .5, cy: .5}; s.cov.pk = ''; s.cov.use = '';  // нове зображення — новий пресет
     const c2 = document.createElement('canvas'); c2.width = 400; c2.height = 600; ceDraw(c2, img2, s.cov.p);
     s.cov.fitUrl = c2.toDataURL('image/jpeg', .88); s.cov.has = true; s.cov.dirty = true; s.mode = 'cus';
     A.cefit();  // одразу відкриваємо підгонку
@@ -15463,6 +15645,55 @@ document.addEventListener('input', ev => {
   document.addEventListener('drop', ev => { if (isF(ev) && !(ev.target.closest && ev.target.closest('.cep.cus'))) ev.preventDefault(); }, true);
   document.addEventListener('drop', ev => { const c = over(ev); if (!c) return; c.classList.remove('dz'); const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]; if (f) ceLoadFile(f); });
 })();
+/* ---------- ПК: виділення кількох блоків як у списках (Shift — діапазон, Ctrl — окремий) ---------- */
+function libTileKey(c) { return c.dataset.gid || c.dataset.id; }
+function libPick(c, ev) {  // картка в режимі редагування бібліотеки
+  const cards = [...document.querySelectorAll('#root .card[data-id].reo')];
+  if (!S.libSel.size) S.libAnchor = null;  // нічого не вибрано — відлік починається саме з цієї картки
+  const k = libTileKey(c);
+  if (ev && ev.shiftKey && S.libAnchor && S.libAnchor !== k) {
+    const a = cards.findIndex(x => libTileKey(x) === S.libAnchor), b = cards.indexOf(c);
+    if (a >= 0 && b >= 0) {
+      if (!(ev.ctrlKey || ev.metaKey)) S.libSel.clear();  // Shift — діапазон від якоря; Ctrl+Shift — додає діапазон до вибраного
+      cards.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(x => tileIds(x).forEach(id => S.libSel.add(id)));
+      paintLibSel(); return;
+    }
+  }
+  const ids = tileIds(c), all = ids.every(id => S.libSel.has(id)); ids.forEach(id => all ? S.libSel.delete(id) : S.libSel.add(id));
+  S.libAnchor = k; paintLibSel();
+}
+function epPick(n, ev) {  // рядок серії (вхід у режим вибору, якщо ще не в ньому)
+  n = String(n);
+  const rows = [...new Set([...document.querySelectorAll('#root .ep[data-n], #root .ec[data-n], #root .erm[data-n]')].map(r => r.dataset.n))];
+  if (!S.sel.size) S.epAnchor = null;
+  const was = S.selMode; S.selMode = true;
+  if (ev && ev.shiftKey && S.epAnchor != null && S.epAnchor !== n && rows.includes(S.epAnchor) && rows.includes(n)) {
+    const a = rows.indexOf(S.epAnchor), b = rows.indexOf(n);
+    if (!(ev.ctrlKey || ev.metaKey)) S.sel.clear();
+    rows.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(x => S.sel.add(x));
+  } else { S.sel.has(n) ? S.sel.delete(n) : S.sel.add(n); S.epAnchor = n; }
+  if (!was) applySelMode(); else paintSel();
+  if (!S.sel.size) setTimeout(() => { if (!S.sel.size && S.selMode) { S.selMode = false; applySelMode(); } }, 230);
+}
+document.addEventListener('click', ev => {  // ПК: Ctrl/Shift+клік по картці чи серії поза режимом вибору одразу вмикає його
+  if (!PC_APP || !(ev.ctrlKey || ev.shiftKey || ev.metaKey) || !ev.target.closest || S.cur) return;
+  const rn = route().name;
+  if (['home', 'group'].includes(rn) && !S.reorder) {
+    const c = ev.target.closest('#root a.card[data-id]'); if (!c || c.classList.contains('arch') && false) return;
+    ev.preventDefault(); ev.stopImmediatePropagation(); pcEnterEdit(c); S.libAnchor = libTileKey(c); return;
+  }
+  if (rn === 'detail' && !S.selMode) {
+    const row = ev.target.closest('#root .ep[data-n], #root .ec[data-n], #root .erm[data-n]'); if (!row || ev.target.closest('select,input')) return;
+    ev.preventDefault(); ev.stopImmediatePropagation(); epPick(row.dataset.n, ev);
+  }
+}, true);
+document.addEventListener('keydown', ev => {  // ПК: Ctrl+A — вибрати все в режимі вибору
+  if (!PC_APP || !(ev.ctrlKey || ev.metaKey) || ev.key.toLowerCase() !== 'a' || S.cur || S.sheet) return;
+  if (/INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || '')) return;
+  const rn = route().name;
+  if (['home', 'group'].includes(rn) && S.reorder) { ev.preventDefault(); document.querySelectorAll('#root .card[data-id].reo').forEach(c => tileIds(c).forEach(id => S.libSel.add(id))); paintLibSel(); }
+  else if (rn === 'detail' && S.selMode) { ev.preventDefault(); document.querySelectorAll('#root .ep[data-n], #root .ec[data-n], #root .erm[data-n]').forEach(r => S.sel.add(r.dataset.n)); paintSel(); }
+});
 const A = {
   gpick(el) {
     const m = el.dataset.m;
@@ -15651,6 +15882,7 @@ const A = {
   home() { location.hash = '#/'; },
   back() {  // «Назад» веде у список, звідки відкрили аніме (а не на попередню сторінку аніме після перемикання озвучки/сайту)
     const r = route(), prevDetail = /^#\/(a|g)\//.test(PREVH || '');
+    if (history.length > 1 && PREVH && ((S.relBack && PREVH === S.relBack) || (r.name === 'detail' && /^#\/g\//.test(PREVH)))) { S.relBack = ''; history.back(); return; }  // з «пов'язаного» — на попереднє аніме, з аніме в групі — у групу
     if (history.length > 1 && PREVH && !prevDetail) { history.back(); return; }
     const t = r.name === 'detail' ? S.origTab : 'home';
     location.hash = t === 'new' ? '#/new' : t === 'search' ? '#/search' : '#/';
@@ -15694,6 +15926,7 @@ const A = {
   async openrel(el) {
     if (S.opening) return;
     if (el.classList.contains('cur')) return;
+    S.relBack = location.hash;
     if (el.dataset.lib) { location.hash = '#/a/' + el.dataset.lib; return; }
     await openAnime(el.dataset.url, el.dataset.t, false, [{url: el.dataset.url, title: el.dataset.t}]);
   },
@@ -15897,10 +16130,11 @@ const A = {
   cmreload() { const id = route().id; CM[id] = null; cmLoad(id, false); },
   cmrep(el) { cmLoad(route().id, !!el.dataset.more, el.dataset.cid); },
   cmrepx(el) { const c = CM[route().id]; if (c && c.rep[el.dataset.cid]) { c.rep[el.dataset.cid].open = false; render(); } },
-  sel(el) {
+  sel(el, ev) {
     const n = el.closest('[data-n]').dataset.n;
-    S.sel.has(n) ? S.sel.delete(n) : S.sel.add(n);
-    paintSel();
+    if (!S.sel.size) S.epAnchor = null;
+    if (ev && ev.shiftKey && S.epAnchor != null && S.epAnchor !== n) epPick(n, ev);
+    else { S.sel.has(n) ? S.sel.delete(n) : S.sel.add(n); S.epAnchor = n; paintSel(); }
     bump(`[data-n="${CSS.escape(n)}"] .ck`);
     if (!S.sel.size) setTimeout(() => { if (!S.sel.size && S.selMode) { S.selMode = false; applySelMode(); } }, 230);  // нічого не вибрано — виходимо з режиму (після анімації зняття)
   },
@@ -16029,7 +16263,7 @@ const A = {
     } catch (e) { toast(e.message, true); }
     finally { S.busy.delete('sw'); S.chipFix = true; render(); }
   },
-  csel(el) { const c = el.closest('.card[data-id]'), ids = tileIds(c), all = ids.every(id => S.libSel.has(id)); ids.forEach(id => all ? S.libSel.delete(id) : S.libSel.add(id)); paintLibSel(); },
+  csel(el, ev) { const c = el.closest('.card[data-id]'); if (c) libPick(c, ev); },
   libclr() { S.libSel.clear(); paintLibSel(); },
   async libarc() {
     const ids = [...S.libSel].filter(id => item(id)); if (!ids.length) return;
@@ -16055,12 +16289,23 @@ const A = {
     const c = it.cover, o = it.season;
     openSheet('cedit', {id, name: it.alias || '', mode: c && c.on ? 'cus' : 'std',
       sn: {m: o === 0 ? 'none' : o > 0 ? 'own' : 'auto', n: o > 0 ? o : (seasonAuto(it) || 1)},
-      cov: {has: !!c, fitUrl: c ? `/cover/${id}?v=${c.v}` : '', p: c && c.p && c.p.z ? c.p : null, img: null, orig: null, dirty: false}, fit: null});
+      cov: {has: !!c, fitUrl: c ? `/cover/${id}?v=${c.v}` : '', p: c && c.p && c.p.z ? c.p : null, img: null, orig: null, dirty: false, pk: (c && c.act) || '', use: ''}, fit: null});
   },
   cemode(el) {
     const s = S.sheet; if (!s || s.kind !== 'cedit') return;
     if (el.dataset.m === 'cus' && !s.cov.has) { const f = $('#cefile'); if (f) f.click(); return; }
     s.name = ($('#cename') || {}).value ?? s.name; s.mode = el.dataset.m; renderSheet();
+  },
+  cepre(el) {  // вибір пресета обкладинки (застосується після «Зберегти»)
+    const s = S.sheet; if (!s || s.kind !== 'cedit') return;
+    const it = item(s.id) || {}, x = ((it.cover && it.cover.presets) || []).find(q => q.k === el.dataset.k); if (!x) return;
+    s.name = ($('#cename') || {}).value ?? s.name;
+    s.cov = {has: true, fitUrl: `/cover/${s.id}?pk=${x.k}&v=${x.v || 0}`, p: x.p && x.p.z ? x.p : null, img: null, orig: null, dirty: false, pk: x.k, use: x.k}; s.mode = 'cus'; renderSheet();
+  },
+  async cepdel(el) {
+    const s = S.sheet; if (!s || s.kind !== 'cedit') return;
+    const k = el.dataset.k; s.name = ($('#cename') || {}).value ?? s.name;
+    try { await api('/api/cover', {id: s.id, del: k}); await loadLib(); if (s.cov.pk === k) { s.cov.pk = ''; s.cov.use = ''; } if (S.sheet === s) renderSheet(); } catch (e) { toast(e.message, true); }
   },
   cepick() { const f = $('#cefile'); if (f) f.click(); },
   async cefit() {
@@ -16074,6 +16319,9 @@ const A = {
   cefitok() {
     const s = S.sheet; if (!s || !s.cov.img) return;
     const cv = document.createElement('canvas'); cv.width = 400; cv.height = 600; ceDraw(cv, s.cov.img, s.fp);
+    if (!s.cov.orig && s.cov.use) {  // підганяємо збережений пресет: його оригінал треба передати серверу разом із новою підгонкою
+      try { const im = s.cov.img, k = Math.min(1, 1400 / Math.max(im.naturalWidth, im.naturalHeight)), oc = document.createElement('canvas'); oc.width = Math.round(im.naturalWidth * k); oc.height = Math.round(im.naturalHeight * k); oc.getContext('2d').drawImage(im, 0, 0, oc.width, oc.height); s.cov.orig = oc.toDataURL('image/jpeg', .9); } catch (e) {}
+    }
     s.cov.fitUrl = cv.toDataURL('image/jpeg', .88); s.cov.p = {...s.fp}; s.cov.dirty = true; s.cov.has = true; s.mode = 'cus'; s.fit = false; renderSheet();
   },
   cesn(el) { const s = S.sheet; if (!s) return; s.name = ($('#cename') || {}).value ?? s.name; s.sn.m = el.dataset.m; renderSheet(); },
@@ -16088,7 +16336,8 @@ const A = {
       const sv = s.sn.m === 'none' ? 'none' : s.sn.m === 'own' ? Math.max(1, Number(s.sn.n) || 1) : null;
       if ((sv === null ? undefined : sv === 'none' ? 0 : sv) !== (it.season === null ? undefined : it.season)) await api('/api/season', {id, value: sv});
       const had = it.cover, on = s.mode === 'cus' && s.cov.has;
-      if (s.cov.dirty) await api('/api/cover', {id, fit: s.cov.fitUrl, orig: s.cov.orig || undefined, p: s.cov.p, on});
+      if (s.cov.dirty) await api('/api/cover', {id, fit: s.cov.fitUrl, orig: s.cov.orig || undefined, p: s.cov.p, on, preset: s.cov.pk || undefined});
+      else if (s.cov.use && s.cov.use !== (had && had.act)) await api('/api/cover', {id, use: s.cov.use, on});
       else if (had && !!had.on !== on) await api('/api/cover', {id, on});
       await loadLib(); render(); toast('Збережено', false, 'check');
     } catch (e) { toast(e.message, true); try { await loadLib(); } catch (e2) {} }
@@ -16453,7 +16702,7 @@ document.addEventListener('pointerdown', ev => {
 function pcEnterEdit(c, drag) {  // ПК: вхід у редагування з картки (виділяє її); drag — одразу починаємо перетягування
   const id = c.dataset.id, gid = c.dataset.gid;
   LP.t = Date.now(); try { getSelection().removeAllRanges(); } catch (e) {}
-  tileIds(c).forEach(x => S.libSel.add(x));
+  tileIds(c).forEach(x => S.libSel.add(x)); S.libAnchor = c.dataset.gid || c.dataset.id;
   S.reorder = true; keepAnchor(render);
   if (drag) {
     const nc = document.querySelector(gid ? `#root .card[data-gid="${CSS.escape(gid)}"]` : `#root .card[data-id="${CSS.escape(id)}"]`);
@@ -16537,6 +16786,14 @@ document.addEventListener('contextmenu', ev => { if (document.body.classList.con
 const GP = {t: 0, timer: null, fired: false, x: 0, y: 0};
 function gpHaptic() { try { getSelection().removeAllRanges(); } catch (e) {} if (navigator.vibrate) try { navigator.vibrate(15); } catch (e) {} }
 function cardRes(c) {
+  const r = cardRes0(c); if (!r) return r;
+  try {  // обкладинка для меню «Додати до групи» береться з самої картки (у результатах пошуку/новинок її немає в даних)
+    const el = c.querySelector('[style*="url("]') || c.querySelector('.poster'), bg = el ? (el.style.backgroundImage || getComputedStyle(el).backgroundImage || '') : '';
+    const m = /url\(["']?([^"')]+)["']?\)/.exec(bg); if (m) r.poster = m[1].replace(/&amp;/g, '&');
+  } catch (e) {}
+  return r;
+}
+function cardRes0(c) {
   if (c.dataset.act === 'openres') { const v = S.search.vis && S.search.vis[Number(c.dataset.g)]; if (!v) return null; return {title: S.search.sel.size ? v.its[0].title : v.g.title, srcs: v.g.items.map(x => ({url: x.url, title: x.title})), explicit: S.search.sel.size > 0}; }
   if (c.dataset.act === 'bopen') { const x = nwD().items[Number(c.dataset.i)]; if (!x) return null; return {title: x.title, srcs: x.srcs || [{url: x.url, title: x.title}], explicit: nwSite() !== 'mix'}; }
   return null;
@@ -16912,7 +17169,7 @@ async function play(id, n, startT, _retry, soft) {
   if (!pipOn() && !(IOS_APP && S.set.ios_player === true) && (V.webkitDisplayingFullscreen || (V.webkitPresentationMode && V.webkitPresentationMode !== 'inline'))) { fsLeave(); vReseat(); }  // залишок попереднього системного плеєра
   clearTimeout(clrT);
   const it = item(id); if (!it) return;
-  S.cur = {id, n}; PLAYS++;
+  S.cur = {id, n}; PLAYS++; SKRDY = false; SKRES = 0; try { tpReset(); } catch (er) {}
   const e = it.episodes.find(x => x.n === n);
   $('#player').classList.remove('hide'); vcIcon(); VC.classList.remove('off');
   seeking = false; { const vb = $('#vvol'); if (vb) vb.classList.toggle('hide', !ownVol()); $('#vvp').classList.add('hide'); VVLOCK = Date.now() + 700; }  // при відкритті плеєра повзунок гучності закритий; «крізь-клік» від картки серії його не відкриває
@@ -16946,9 +17203,9 @@ async function play(id, n, startT, _retry, soft) {
     if (soft) { msg.classList.add('hide'); try { V.pause(); } catch (er) {} }
     V.src = s.url; volRestore(); psSpeedApply();
     const nx2 = it.episodes[it.episodes.findIndex(x => x.n === n) + 1]; if (nx2 && !nx2.downloaded) warm(id, nx2.n, ((psGet(id) || {}).dub) || it.dubbing);
-    const resume = startT > 1 ? startT : (e && e.pos > 5 && !e.watched ? e.pos : 0);
+    const resume = startT > 1 ? startT : (e && e.pos > 5 && !e.watched ? e.pos : 0); SKRES = resume > 1 ? resume : 0;
     if (PCPIP.on && PCPIP.loading) pcPipNewSrc(s.url, resume);
-    V.onloadedmetadata = () => { psSpeedApply(); paintMarks(); if (resume && resume < (V.duration || 1e9) - 10) { P.prog = true; setTimeout(() => { P.prog = false; }, 800); P.credit += resume; P.extra += resume; P.good = P.lastT = resume; V.currentTime = resume; } msg.classList.add('hide'); };
+    V.onloadedmetadata = () => { psSpeedApply(); paintMarks(); if (resume && resume < (V.duration || 1e9) - 10) { P.prog = true; setTimeout(() => { P.prog = false; }, 800); P.credit += resume; P.extra += resume; P.good = P.lastT = resume; V.currentTime = resume; } else SKRES = 0; msg.classList.add('hide'); };
     let rec = 0;
     V.onerror = async () => {
       if (s.type === 'file' && rec < 4) {  // файл віддає наш сервер; якщо його вбила iOS — чекаємо, поки програма підніме, і продовжуємо з того ж місця
@@ -17254,7 +17511,7 @@ function paintMarks() {
   });
 }
 function endTail(w) { const d = V.duration; return d && isFinite(d) ? d - w[1] : 0; }
-let skSoft = null, skEnded = false, skBack = null, SKM = null, SKL = null;
+let skSoft = null, skEnded = false, skBack = null, SKM = null, SKL = null, SKRDY = false, SKRES = 0;  // SKRDY: відео вже грає з потрібного місця (до того кнопки пропуску не показуємо)
 function skipBtn(kind, w, mode, left) {
   const wr = $('#vskw'); if (!wr) return;
   if (!kind) { wr.classList.add('hide'); wr.dataset.key = ''; skShown = null; SKM = null; SKL = null; return; }
@@ -17286,6 +17543,10 @@ function skBackGo(k) {  // повернутись на початок пропу
 function skipTick() {
   const t = V.currentTime; if (!S.cur || !skips) return;
   if (NXS) { skipBtn(null); return; }
+  if (!SKRDY) {  // поки відео вантажиться або ще не перемотане на збережене місце — «Пропустити інтро/аутро» показувати не можна (випадковий дотик збив би перегляд)
+    if (V.readyState >= 3 && !V.seeking && !$('#player').classList.contains('ld') && (!SKRES || Math.abs(t - SKRES) < 3 || t > SKRES)) SKRDY = true;
+    else { skipBtn(null); return; }
+  }
   if (skBack && (Date.now() > skBack.until || (Date.now() - skBack.born > 1500 && t < skBack.to - 2))) skBack = null;  // перемотали далеко назад — «Дивитись …» вже не актуальне
   let hit = null;
   for (const k of ['opening', 'ending']) {
@@ -17660,25 +17921,31 @@ const TP = {v: $('#tpvv'), box: $('#tpv'), t: $('#tpt'), f: document.querySelect
 TP.cx = TP.c.getContext('2d');
 function tpSrc() {
   const s = V.currentSrc || V.src || ''; clearTimeout(TP.rel); if (!s) return;
-  if (s !== TP.src) { TP.src = s; TP.bad = false; TP.cache.clear(); TP.f.classList.remove('nov'); try { TP.v.src = s; TP.v.load(); } catch (e) {} }
+  if (s !== TP.src) { TP.src = s; TP.bad = false; TP.cache.clear(); TP.want = null; TP.busy = false; tpBlank(); TP.f.classList.remove('nov'); try { TP.v.src = s; TP.v.load(); } catch (e) {} }
 }
 // кадри, які вже бачили, зберігаються (на секунду точності) й показуються миттєво; нові читаються з другого відео, на Safari — швидким переходом до ключового кадру
+function tpBlank() { try { TP.cx.clearRect(0, 0, TP.c.width, TP.c.height); } catch (e) {} TP.c.classList.add('wait'); }
+function tpReset() {  // нова серія/аніме: жодних кадрів зі старого відео
+  clearTimeout(TP.bt); clearTimeout(TP.rel); TP.cache.clear(); TP.want = null; TP.busy = false; TP.key = null; TP.src = ''; TP.bad = false; tpBlank(); TP.f.classList.remove('nov');
+  TP.box.classList.remove('on'); TP.h.classList.remove('on'); try { TP.v.removeAttribute('src'); TP.v.load(); } catch (e) {}
+}
 function tpQ(t) { const d = V.duration || 0; return Math.round(t / (d > 5400 ? 2 : 1)); }
 function tpDraw(src) { try { TP.cx.drawImage(src, 0, 0, TP.c.width, TP.c.height); } catch (e) {} }
 function tpFrame(t) {
   if (TP.bad) return; const q = tpQ(t), hit = TP.cache.get(q);
-  if (hit) { tpDraw(hit); TP.cache.delete(q); TP.cache.set(q, hit); TP.want = null; return; }  // повторне звернення: свіжіший у черзі, без читання відео
+  if (hit) { tpDraw(hit); TP.c.classList.remove('wait'); TP.cache.delete(q); TP.cache.set(q, hit); TP.want = null; return; }  // повторне звернення: свіжіший у черзі, без читання відео
+  TP.c.classList.add('wait');  // реальний кадр ще читається — не показуємо попередній (чужий) кадр
   TP.want = t; if (!TP.busy) tpGo();
 }
 function tpGo() {
-  if (TP.want == null) return; const t = TP.want; TP.want = null; TP.busy = true; TP.key = tpQ(t); clearTimeout(TP.bt);
+  if (TP.want == null) return; const t = TP.want; TP.want = null; TP.busy = true; TP.key = tpQ(t); TP.keyT = t; clearTimeout(TP.bt);
   TP.bt = setTimeout(() => { TP.busy = false; if (TP.want != null) tpGo(); }, 450);
   try { if (TP.v.fastSeek) TP.v.fastSeek(t); else TP.v.currentTime = t; } catch (e) { TP.busy = false; }
 }
 TP.v.addEventListener('seeked', () => {
   clearTimeout(TP.bt); TP.busy = false;
-  if (TP.key != null && TP.v.videoWidth) {
-    tpDraw(TP.v);
+  if (TP.key != null && TP.v.videoWidth && Math.abs(TP.v.currentTime - TP.keyT) < Math.max(4, (V.duration || 0) / 400)) {  // лише кадр, що справді відповідає запитаному часу (не перший кадр після завантаження)
+    tpDraw(TP.v); TP.c.classList.remove('wait');
     try { const c = document.createElement('canvas'); c.width = TP.c.width; c.height = TP.c.height; c.getContext('2d').drawImage(TP.v, 0, 0, c.width, c.height); TP.cache.set(TP.key, c); if (TP.cache.size > 90) TP.cache.delete(TP.cache.keys().next().value); } catch (e) {}
   }
   if (TP.want != null) tpGo();
@@ -17689,6 +17956,8 @@ function tpShow(frac, hover) {
   const tr = $('#vtr'), r = tr.getBoundingClientRect(), w = r.width || 1; frac = Math.max(0, Math.min(1, frac)); tpSrc();
   const bw = TP.box.offsetWidth || 164, x = Math.max(bw / 2 + 8 - r.left, Math.min(frac * w, innerWidth - r.left - bw / 2 - 8));
   TP.box.style.left = x + 'px'; TP.t.textContent = fmtT(frac * d); TP.box.classList.add('on');
+  { const tl = $('#tpl'), tt = frac * d; let lb = null; for (const k of ['opening', 'ending']) { const w = win(k); if (w && tt >= w[0] && tt < w[1]) { lb = [k, w]; break; } }
+    if (tl) { tl.classList.toggle('on', !!lb); tl.classList.toggle('ed', !!lb && lb[0] === 'ending'); if (lb) tl.textContent = (lb[0] === 'opening' ? 'Інтро ' : 'Аутро ') + fmtT(lb[1][0]) + '–' + fmtT(lb[1][1]); } }
   TP.h.style.left = (frac * 100) + '%'; TP.h.classList.toggle('on', !!hover);
   tpFrame(frac * d);
 }
@@ -19202,6 +19471,7 @@ if (PC_APP) (function () {
     }, 400);
   });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.documentElement.classList.contains('pcfs')) post('fsoff'); }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.sheet && !e.defaultPrevented && !document.documentElement.classList.contains('pcfs')) { e.preventDefault(); A['dlg-no'](); } });  // Esc закриває діалог
   const SVG_MAX = '<svg viewBox="0 0 14 14"><rect x="2.5" y="2.5" width="9" height="9" rx="1.2"/></svg>';
   const SVG_RES = '<svg viewBox="0 0 14 14"><rect x="2.5" y="4.5" width="7" height="7" rx="1"/><path d="M4.5 4.5v-1a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1"/></svg>';
   const w = document.createElement('div'); w.className = 'wc';
@@ -19216,8 +19486,11 @@ if (PC_APP) (function () {
   RZ.forEach(([n, ht, css]) => { const d = document.createElement('div'); d.className = 'rzh'; d.style.cssText = css; d.dataset.curk = ({l: 'resize-ew', r: 'resize-ew', t: 'resize-ns', b: 'resize-ns', tl: 'resize-nwse', br: 'resize-nwse', tr: 'resize-nesw', bl: 'resize-nesw'})[n]; d.addEventListener('pointerdown', e => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); let raf = 0; try { d.setPointerCapture(e.pointerId); } catch (x) {} post('rzs:' + ht); const mv = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; post('rzm'); }); }, up = () => { d.removeEventListener('pointermove', mv); d.removeEventListener('pointerup', up); d.removeEventListener('pointercancel', up); post('rze'); }; d.addEventListener('pointermove', mv); d.addEventListener('pointerup', up); d.addEventListener('pointercancel', up); }); document.body.appendChild(d); });
 
   const onBar = e => { const bar = e.target.closest && e.target.closest('#root .bar'); return bar && !e.target.closest('button,a,input,select,textarea,.ib,[data-act]'); };
-  document.addEventListener('mousedown', e => { if (e.button === 0 && onBar(e)) post('drag'); }, true);
-  document.addEventListener('dblclick', e => { if (onBar(e)) post('max'); }, true);
+  // поверх усього (завантаження аніме, діалоги, плеєр, заставка) верхня смужка теж тягне вікно
+  const ovl = () => { const pl = $('#player'); return !!document.querySelector('#oppage,#layer .back-d,#pairlay,#splash:not(.out)') || !!(pl && !pl.classList.contains('hide')); };
+  const onTop = e => e.clientY < 48 && ovl() && !(e.target.closest && e.target.closest('button,a,input,select,textarea,label,.ib,.wc,.rzh,.sheet,.cb,.sk,.vc .tb,[data-act]:not([data-act=backdrop])'));
+  document.addEventListener('mousedown', e => { if (e.button === 0 && (onBar(e) || onTop(e))) post('drag'); }, true);
+  document.addEventListener('dblclick', e => { if (onBar(e) || onTop(e)) post('max'); }, true);
 })();
 
 /* ПК: власні курсори. Під наведеним елементом читаємо «природний» cursor і підставляємо відповідний SVG-курсор */

@@ -243,7 +243,48 @@ namespace AniSyns
 
     class MainForm : Form
     {
-        const string Url = "http://127.0.0.1:8765/";
+        // Порт: випадковий, але постійний між запусками (лишається той самий origin для сторінки); ключ — новий щоразу. Без ключа сервер відповідає 403 (у браузері не відкрити).
+        static readonly int Port = PickPort();
+        static readonly string Key = NewKey();
+        static string Base { get { return "http://127.0.0.1:" + Port + "/"; } }
+        static string Url { get { return Base + "?k=" + Key; } }
+        static string SrvArgs { get { return " --port " + Port + " --key " + Key; } }
+
+        static string NewKey()
+        {
+            var b = new byte[24];
+            using (var r = System.Security.Cryptography.RandomNumberGenerator.Create()) r.GetBytes(b);
+            return BitConverter.ToString(b).Replace("-", "").ToLowerInvariant();
+        }
+
+        static bool PortFree(int port)
+        {
+            try
+            {
+                var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, port);
+                l.Start(); l.Stop();
+                return true;
+            }
+            catch { return false; }
+        }
+
+        static int PickPort()
+        {
+            string f = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AniSyns", "port.txt");
+            int p = 0;
+            try { int.TryParse(File.ReadAllText(f).Trim(), out p); } catch { }
+            if (p >= 20000 && p <= 60000 && PortFree(p)) return p;
+            var rnd = new Random();
+            for (int i = 0; i < 60; i++)
+            {
+                int c = rnd.Next(20000, 60000);
+                if (c == 8765 || c == 8790 || c == 8791 || !PortFree(c)) continue;
+                p = c;
+                try { Directory.CreateDirectory(Path.GetDirectoryName(f)); File.WriteAllText(f, p.ToString()); } catch { }
+                return p;
+            }
+            return 8765;
+        }
         const int Edge = 0;  // системної смуги немає: розмір міняється невидимими краями сторінки (rz:<HT>)
         static readonly Color Bg = Color.FromArgb(13, 14, 19);
         readonly WebView2 wv = new WebView2();
@@ -448,7 +489,10 @@ namespace AniSyns
             try
             {
                 using (var h = new HttpClient { Timeout = TimeSpan.FromSeconds(1.5) })
-                { var r = await h.GetAsync(Url); return r.IsSuccessStatusCode; }
+                {
+                    h.DefaultRequestHeaders.Add("X-AS-Key", Key);
+                    var r = await h.GetAsync(Base + "api/ping"); return r.IsSuccessStatusCode;
+                }
             }
             catch { return false; }
         }
@@ -516,7 +560,7 @@ namespace AniSyns
                 if (!await Ping())
                 {
                     string exe = Path.Combine(AppContext.BaseDirectory, "server", "AniSynsServer.exe");
-                    server = Process.Start(new ProcessStartInfo(exe, "--parent " + Process.GetCurrentProcess().Id)
+                    server = Process.Start(new ProcessStartInfo(exe, "--parent " + Process.GetCurrentProcess().Id + SrvArgs)
                     { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(exe) });
                     bool ok = false;
                     for (int i = 0; i < 80 && !ok; i++)
@@ -552,7 +596,10 @@ namespace AniSyns
             try
             {
                 using (var h = new HttpClient { Timeout = TimeSpan.FromSeconds(2.5) })
-                { var r = await h.GetAsync(Url + "api/ping"); return r.IsSuccessStatusCode; }
+                {
+                    h.DefaultRequestHeaders.Add("X-AS-Key", Key);
+                    var r = await h.GetAsync(Base + "api/ping"); return r.IsSuccessStatusCode;
+                }
             }
             catch { return false; }
         }
@@ -582,7 +629,7 @@ namespace AniSyns
         {
             try { if (server != null && !server.HasExited) server.Kill(true); } catch { }
             string exe = Path.Combine(AppContext.BaseDirectory, "server", "AniSynsServer.exe");
-            server = Process.Start(new ProcessStartInfo(exe, "--parent " + Process.GetCurrentProcess().Id)
+            server = Process.Start(new ProcessStartInfo(exe, "--parent " + Process.GetCurrentProcess().Id + SrvArgs)
             { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(exe) });
             for (int i = 0; i < 100; i++)
             {
@@ -595,7 +642,7 @@ namespace AniSyns
         void OpenPip()
         {
             if (pip != null && !pip.IsDisposed) return;
-            var p = new PipForm(env, Screen.FromControl(this).WorkingArea, Url + "pip");
+            var p = new PipForm(env, Screen.FromControl(this).WorkingArea, Base + "pip?k=" + Key);
             pip = p;
             p.Msg = m =>
             {
