@@ -2343,7 +2343,10 @@ def hls_variants(url, hdrs):
       bm = re.search(r'BANDWIDTH=(\d+)', l)
       bw = int(bm.group(1)) if bm else 0
       q = q_label(rm.group(1))
-      if bw >= bws.get(q, -1):
+      cm = re.search(r'CODECS="([^"]*)"', l)
+      if cm and not re.search(r'avc1|mp4a$', cm.group(1)) and re.search(r'av01|hev1|hvc1|vp0?9|dvh', cm.group(1)):
+        bw -= 10 ** 12  # AV1/HEVC/VP9 у WebView часто не грають: беремо їх лише якщо інших кодеків для цієї якості нема
+      if bw >= bws.get(q, -10 ** 13):
         bws[q], out[q] = bw, urljoin(url, lines[i + 1])
   return out
 
@@ -2944,7 +2947,9 @@ def resolve_players(players, referer, base_skips=None, limits=(22, 2.5)):
     _chk()
     left = limits[0] - (time.time() - t0)
     if first_ok:
-      left = min(left, first_ok + limits[1] - time.time())
+      best = max([qnum(q_) or 0 for g_ in got.values() if g_[1] for q_ in g_[1]] or [0])
+      # якщо вже є 1080p — решті даємо лише мить; інакше чекаємо довше (CVH робить кілька запитів підряд і інколи тримає 1080p)
+      left = min(left, first_ok + (limits[1] if best >= 1080 else max(limits[1], 9.0)) - time.time())
     if left <= 0:
       break
     dn, pending = concurrent.futures.wait(pending, timeout=min(left, 1.0), return_when=concurrent.futures.FIRST_COMPLETED)
@@ -6676,12 +6681,103 @@ def _cover_path(kid, orig=False, pk=''):
   return os.path.join(_cover_dir(), re.sub(r'[^0-9a-f]', '', str(kid)) + ('_p' + pk if pk else '') + ('_o' if orig else '') + '.jpg')
 
 
-def _cover_view(kid, e):
+CMAX = 5  # власних обкладинок (слотів) на одне аніме
+
+
+def _cover_copy(kid, src_k, dst_k):  # копіюємо пару файлів (підігнане + оригінал) між слотами; '' — активна обкладинка
+  for o in (False, True):
+    a, d = _cover_path(kid, o, src_k), _cover_path(kid, o, dst_k)
+    if os.path.exists(a):
+      shutil.copyfile(a, d + '.tmp')
+      os.replace(d + '.tmp', d)
+    elif os.path.exists(d) and o:
+      os.remove(d)
+
+
+def _cover_adopt(kid, e):
+  """Чинна обкладинка, що не є слотом (старі дані, прийшла із синхронізації), стає слотом — якщо є місце."""
   c = e.get('cover')
   if not c or not os.path.exists(_cover_path(kid)):
+    return False
+  pl = list(c.get('presets') or [])
+  if c.get('act') or len(pl) >= CMAX or (not c.get('on') and pl):
+    return False
+  nk = str(max([int(x.get('k') or 0) for x in pl] + [0]) + 1)
+  _cover_copy(kid, '', nk)
+  pl.append({'k': nk, 'p': c.get('p') or {}, 'v': int(c.get('v') or 0)})
+  c['presets'] = pl
+  c['act'] = nk
+  return True
+
+
+def _cover_pick_set(sel, n):
+  """«1,3», «1-5», «0», «0-3», «0, 2» → множина номерів у межах 0..n (0 — стандартна обкладинка); порожньо — лише власні 1..n."""
+  out = set()
+  for t in re.split(r'[,;\s]+', str(sel or '').strip()):
+    m = re.fullmatch(r'(\d{1,2})(?:\s*[-–—]\s*(\d{1,2}))?', t)
+    if not m:
+      continue
+    a = int(m.group(1))
+    b = int(m.group(2)) if m.group(2) else a
+    if a > b:
+      a, b = b, a
+    out.update(x for x in range(a, b + 1) if 0 <= x <= n)
+  return out or set(range(1, n + 1))
+
+
+def _cover_rand_all():
+  """Під час запуску: аніме з увімкненою «випадковою обкладинкою» отримує нову обкладинку з вибраних слотів."""
+  import random
+  ch = False
+  for kid_, e in list(library.items()):
+    try:
+      kid = _kid(kid_)
+      c = e.get('cover') or {}
+      rnd = c.get('rnd') or {}
+      pl = list(c.get('presets') or [])
+      pl = [x for x in pl if os.path.exists(_cover_path(kid, False, x.get('k')))]
+      if not rnd.get('on') or len(pl) < 2:
+        continue
+      cand = _cover_pick_set(rnd.get('sel'), len(pl))
+      cur = (pl.index(next(x for x in pl if str(x.get('k')) == str(c.get('act')))) + 1) if c.get('on') and any(str(x.get('k')) == str(c.get('act')) for x in pl) else 0
+      opts = sorted(cand - {cur}) or sorted(cand)
+      pick = random.choice(opts)
+      if pick == cur:
+        continue
+      with LOCK:
+        if pick == 0:
+          c['on'] = False
+        else:
+          sl = pl[pick - 1]
+          _cover_copy(kid, str(sl.get('k')), '')
+          c['v'] = int(time.time())
+          c['p'] = sl.get('p') or {'z': 1.0, 'cx': .5, 'cy': .5}
+          c['act'] = str(sl.get('k'))
+          c['on'] = True
+        e['cover'] = c
+      ch = True
+    except Exception:
+      continue
+  if ch:
+    lib_save()
+
+
+def _cover_view(kid, e):
+  c = e.get('cover')
+  if not c:
     return None
+  try:
+    if _cover_adopt(kid, e):
+      threading.Thread(target=lib_save, daemon=True).start()
+  except Exception:
+    pass
+  c = e.get('cover') or c
+  has_main = os.path.exists(_cover_path(kid))
   pr = [{'k': str(x.get('k')), 'p': x.get('p') or {}, 'v': int(x.get('v') or 0)} for x in (c.get('presets') or []) if isinstance(x, dict) and os.path.exists(_cover_path(kid, False, x.get('k')))]
-  return {'on': bool(c.get('on')), 'v': int(c.get('v') or 0), 'p': c.get('p') or {}, 'presets': pr, 'act': str(c.get('act') or '')}
+  if not has_main and not pr:
+    return None
+  rn = c.get('rnd') or {}
+  return {'on': bool(c.get('on')) and has_main, 'v': int(c.get('v') or 0), 'p': c.get('p') or {}, 'presets': pr, 'act': str(c.get('act') or ''), 'rnd': {'on': bool(rn.get('on')), 'sel': str(rn.get('sel') or '')}}
 
 
 def api_cover(b):
@@ -6695,6 +6791,59 @@ def api_cover(b):
       raise ValueError('Невірне зображення.')
     return raw
   PMAX = 8
+
+  if b.get('rnd') is not None:  # випадкова обкладинка: увімкнення і перелік номерів
+    rn = b['rnd'] if isinstance(b['rnd'], dict) else {}
+    with LOCK:
+      c = dict(e.get('cover') or {})
+      c['rnd'] = {'on': bool(rn.get('on')), 'sel': re.sub(r'[^0-9,;\-–— ]', '', str(rn.get('sel') or ''))[:40]}
+      e['cover'] = c
+    lib_save()
+    return {'ok': True, 'cover': _cover_view(kid, e)}
+  if b.get('slot') is not None:  # зберегти/додати власну обкладинку (слот 1..5); активну не чіпаємо, крім випадку, коли слот активний
+    fit = dec(b['fit'], 900 * 1024) if b.get('fit') else None
+    orig = dec(b['orig'], 4 * 1024 * 1024) if b.get('orig') else None
+    k = re.sub(r'[^0-9]', '', str(b.get('slot') or ''))[:3]
+    with LOCK:
+      c = dict(e.get('cover') or {})
+      pl = list(c.get('presets') or [])
+    if not k or not any(str(x.get('k')) == k for x in pl):
+      if len(pl) >= CMAX:
+        raise ValueError('Максимум %d власних обкладинок.' % CMAX)
+      if not fit:
+        raise ValueError('Немає зображення.')
+      k = str(max([int(x.get('k') or 0) for x in pl] + [0]) + 1)
+    os.makedirs(_cover_dir(), exist_ok=True)
+    for data, fp in ((fit, _cover_path(kid, False, k)), (orig, _cover_path(kid, True, k))):
+      if data:
+        with open(fp + '.tmp', 'wb') as f:
+          f.write(data)
+        os.replace(fp + '.tmp', fp)
+    pp = b.get('p') or {}
+    try:
+      pp = {'z': max(1.0, min(4.0, float(pp.get('z') or 1))), 'cx': max(0.0, min(1.0, float(pp.get('cx') if pp.get('cx') is not None else .5))), 'cy': max(0.0, min(1.0, float(pp.get('cy') if pp.get('cy') is not None else .5)))}
+    except (TypeError, ValueError):
+      pp = {'z': 1.0, 'cx': .5, 'cy': .5}
+    with LOCK:
+      c = dict(e.get('cover') or {})
+      pl = list(c.get('presets') or [])
+      ent = next((x for x in pl if str(x.get('k')) == k), None)
+      if ent is None:
+        ent = {'k': k}
+        pl.append(ent)
+      ent['p'] = pp
+      if fit:
+        ent['v'] = int(time.time())
+      c['presets'] = pl
+      if str(c.get('act') or '') == k and fit:
+        _cover_copy(kid, k, '')
+        c['v'] = int(time.time())
+        c['p'] = pp
+      c.setdefault('on', False)
+      c.setdefault('v', 0)
+      e['cover'] = c
+    lib_save()
+    return {'ok': True, 'k': k, 'cover': _cover_view(kid, e)}
 
   def pcopy(src_k, dst_k):  # копіюємо пару файлів (підігнане + оригінал) між слотами; '' — активна обкладинка
     for o in (False, True):
@@ -6711,6 +6860,13 @@ def api_cover(b):
       c['presets'] = [x for x in (c.get('presets') or []) if str(x.get('k')) != k]
       if str(c.get('act') or '') == k:
         c['act'] = ''
+        c['on'] = False
+      if not c['presets'] and not c.get('on'):
+        for o in (False, True):
+          try:
+            os.remove(_cover_path(kid, o))
+          except OSError:
+            pass
       e['cover'] = c
     for o in (False, True):
       try:
@@ -8698,6 +8854,7 @@ class Handler(BaseHTTPRequestHandler):
           '/api/sync_rc': lambda: api_sync_rc(b.get('peer'), b.get('c'), b.get('v')),
           '/api/sync_pstate': lambda: api_sync_pstate(b.get('peer')),
           '/api/sync_pdl': lambda: api_sync_pdl(b.get('peer'), b.get('kid')),
+          '/api/sync_dlall': lambda: api_sync_dlall(bool(b.get('force'))),
           '/api/sync_pjobs': lambda: api_sync_pjobs(b.get('peer')),
           '/api/sync_pjobact': lambda: api_sync_pjobact(b.get('peer'), b.get('act'), b.get('kid')),
           '/api/sync_ack': lambda: api_sync_ack(b.get('hid')),
@@ -10366,7 +10523,7 @@ def _sync_apply_one(st, k, r):
       if st.get('sync_covers', True) and isinstance(cv, dict) and int(cv.get('v') or 0) > 0:  # без «cv» власну обкладинку не чіпаємо
         c0 = e.get('cover') or {}
         if int(cv['v']) >= int(c0.get('v') or 0) and (int(cv['v']) != int(c0.get('v') or 0) or not os.path.exists(_cover_path(kid))):
-          e['cover'] = {'on': bool(cv.get('on')), 'v': int(cv['v']), 'p': cv.get('p') if isinstance(cv.get('p'), dict) else {}, 'presets': c0.get('presets') or []}  # пресети лишаються локальними
+          e['cover'] = {'on': bool(cv.get('on')), 'v': int(cv['v']), 'p': cv.get('p') if isinstance(cv.get('p'), dict) else {}, 'presets': c0.get('presets') or [], 'rnd': c0.get('rnd') or {}}  # пресети лишаються локальними
           threading.Thread(target=_sync_cover_pull, args=(kid, r.get('dev')), daemon=True).start()
         elif int(cv['v']) == int(c0.get('v') or 0):
           e['cover'] = {**c0, 'on': bool(cv.get('on')), 'p': cv.get('p') if isinstance(cv.get('p'), dict) else c0.get('p', {})}
@@ -10734,6 +10891,8 @@ def _sync_command(body, pid=None):
       return {'ok': True, 'have': False, 'eps': {}}
     v = entry_view(key, e)
     return {'ok': True, 'have': True, 'eps': {str(x['n']): (x.get('q') or '') for x in (v.get('episodes') or []) if x.get('downloaded')}}
+  if body.get('type') == 'pdla':
+    return {'ok': True, 'd': _my_dl_map()}
   if body.get('type') == 'pstate':
     stt = dict(PLAYER['state'])
     if not (SETTINGS.get('rc') and SETTINGS.get('rc_in')):
@@ -11270,6 +11429,98 @@ def api_sync_pdl(pid, kid):
   return _peer_cmd(pid, {'type': 'pdl', 'kid': str(kid or '')}, 6)
 
 
+def _my_dl_map():
+  """{kid: {'t': байти, 'e': {серія: [якість, байти]}}} — що скачано на ЦЬОМУ пристрої (лише записи, де є хоч одна серія)."""
+  out = {}
+  with LOCK:
+    ents = list(library.items())
+  for k, e in ents:
+    try:
+      cur = e.get('dubbing')
+      di = e.get('dlinfo') or {}
+      eps, tot = {}, 0
+      for o in sorted(set(e.get('known', []))):
+        if not _is_downloaded(e, o):
+          continue
+        try:
+          sz = os.path.getsize(_ep_path(e, o))
+        except OSError:
+          sz = 0
+        tot += sz
+        eps[str(o)] = [(di.get(f'{_dk(cur)}|{o}') or {}).get('q') or '', sz]
+      if eps:
+        out[_kid(k)] = {'t': tot, 'e': eps, 'd': cur or ''}
+    except Exception:
+      continue
+  return out
+
+
+PDL = {'t': 0, 'busy': False, 'peers': {}}  # кеш: що скачано на інших пристроях (остання відома відповідь зберігається й для офлайн-пристроїв)
+
+
+def _pdl_file():
+  return os.path.join(BASE_DIR, 'peer_dl.json')  # BASE_DIR відомий лише після старту — тому не константа
+
+
+def _pdl_load():
+  if not PDL.get('loaded'):
+    PDL['loaded'] = True
+    try:
+      with open(_pdl_file(), encoding='utf8') as f_:
+        PDL['peers'].update(json.load(f_))
+    except Exception:
+      pass
+
+
+def _pdl_refresh():
+  st = _sync_state()
+  now = time.time()
+  todo = [(pid, p) for pid, p in st['peers'].items() if (SYNC['status'].get(pid) or {}).get('ok') and now - (SYNC['status'].get(pid) or {}).get('t', 0) < 45]
+
+  def one(pp):
+    pid, p = pp
+    try:
+      r = _sync_http(p['addr'], p.get('port', SYNC_PORT), '/sync/command', {'type': 'pdla'}, p, timeout=7)
+      if r.get('ok', True) and isinstance(r.get('d'), dict):
+        PDL['peers'][pid] = {'t': time.time(), 'd': r['d']}
+    except Exception:
+      pass
+  ths = [threading.Thread(target=one, args=(x,), daemon=True) for x in todo]
+  for t in ths:
+    t.start()
+  for t in ths:
+    t.join(9)
+  PDL['t'] = time.time()
+  try:
+    with open(_pdl_file() + '.tmp', 'w', encoding='utf8') as f_:
+      json.dump(PDL['peers'], f_, ensure_ascii=False)
+    os.replace(_pdl_file() + '.tmp', _pdl_file())
+  except Exception:
+    pass
+
+
+def api_sync_dlall(force=False):
+  """Скачане на ІНШИХ пристроях: {peers: [{id, name, kind, online, ts, d}]}. Онлайн-пристрої опитуємо (не частіше, ніж раз на 20 с), для офлайн — остання відома відповідь."""
+  _pdl_load()
+  if (force or time.time() - PDL['t'] > 20) and not PDL['busy']:
+    PDL['busy'] = True
+    try:
+      _pdl_refresh()
+    finally:
+      PDL['busy'] = False
+  st = _sync_state()
+  now = time.time()
+  out = []
+  for pid, p in st['peers'].items():
+    c = PDL['peers'].get(pid)
+    if not c:
+      continue
+    s_ = SYNC['status'].get(pid) or {}
+    out.append({'id': pid, 'name': p.get('alias') or p.get('name') or pid[:6], 'kind': p.get('kind') or 'phone',
+                'online': bool(s_.get('ok') and now - s_.get('t', 0) < 45), 'ts': c['t'], 'd': c['d']})
+  return {'peers': out}
+
+
 def api_sync_pstate(pid):
   return _peer_cmd(pid, {'type': 'pstate'}, 6)
 
@@ -11550,6 +11801,10 @@ def start():
       pass
   os.makedirs(BASE_DIR, exist_ok=True)
   lib_load()
+  try:
+    _cover_rand_all()
+  except Exception:
+    pass
   _heal_folders()
   settings_load()
   try:
@@ -11910,6 +12165,13 @@ html[data-pc] .net:not(.offline){display:none}
 .cep .cepa .i{width:26px;height:26px;display:block;margin:0 auto 6px;color:var(--ac2,#a99cff)}
 .cep.dz{border-color:var(--ac2,#a99cff);background:#8174e62a}
 .ceps{justify-content:center}.cep{flex:0 1 200px}
+.ceps.ceps2{justify-content:flex-start;overflow-x:auto;gap:8px;padding:4px 2px 10px;scrollbar-width:thin}.ceps2 .cep{flex:1 1 0;min-width:84px;max-width:120px}.ceps2 .cesub{flex-direction:column;gap:4px}.ceps2 .cesub button{width:100%;padding:5px 2px;font-size:11px}
+.cep .cen{position:absolute;top:14px;right:14px;min-width:20px;height:20px;padding:0 5px;border-radius:10px;background:#000b;color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;z-index:4}
+.cep .cex{position:absolute;top:-3px;right:-3px;z-index:6;width:22px;height:22px;padding:0;border:0;border-radius:50%;background:#2a2d40;color:#fff;display:grid;place-items:center;cursor:pointer;box-shadow:0 0 0 2px var(--s1,#14162a)}
+.cep .cex .i{width:12px;height:12px}.cep .cex:hover{background:#e54858}
+.cep.add{border-style:dashed;border-color:#ffffff30}.cep.add .poster{filter:none}.cep.dz{transition:none}
+.cernh{margin:6px 2px 0;font-size:12px;color:var(--mu);line-height:1.45}.cernh b{color:var(--tx)}.cernd .tx b{color:var(--tx);font-size:14px}
+
 label.cep{display:block}
 .cepl{border:0;background:var(--s2,#20232f);color:inherit;font:inherit;font-size:12px;font-weight:600;padding:6px 10px;border-radius:9px;cursor:pointer;display:inline-block}
 .sheet[data-kind=cedit]{max-width:600px;margin-left:auto;margin-right:auto}
@@ -12095,6 +12357,58 @@ h3.sec{margin:14px 16px 6px;font-size:13px;letter-spacing:.8px;text-transform:up
 .ep .n{font-weight:600;font-size:15px}
 .ep .tt{font-size:12.5px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tags{display:flex;gap:5px;margin-top:3px;flex-wrap:wrap;align-items:center}
+.pdx{display:flex;flex-wrap:wrap;align-items:center;gap:3px 7px;margin-top:3px;font-size:11.5px;color:#ffffffc0;line-height:14px}
+.pdx .i{width:11px;height:11px;flex:none}.pdc{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}.pdc b{font-weight:650}.pdc u{text-decoration:none;opacity:.8}
+.pdc.on{color:#7ff0b4}.pdst{display:inline-flex}.pdst .i{margin-right:-3px}.pdm{white-space:nowrap}
+.grid.c3 .pdx{font-size:10px;gap:2px 5px}.grid.c3 .pdx .i{width:10px;height:10px}.grid.c3 .pdc u{display:none}
+.pdp{position:absolute;left:8px;top:8px;display:flex;flex-direction:column;gap:4px;z-index:2}
+.card.reo .pdp{top:42px}.pdp>span{display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:700;padding:2px 7px 2px 5px;border-radius:99px;background:#000a;color:#fff;backdrop-filter:blur(6px);width:max-content}
+.pdp>span.on{color:#7ff0b4}.pdp .i{width:12px;height:12px}.badge+.pdp{top:36px}
+.pdo{display:inline-block;width:7px;height:7px;border-radius:50%;background:#7d8296;flex:none}.pdo.on{background:#35d07f;box-shadow:0 0 0 2px #35d07f33}
+.pdb{margin:6px 16px 10px}
+.pdb.a{display:flex;align-items:center;gap:12px;width:calc(100% - 32px);text-align:left;padding:10px 12px;border-radius:14px;background:var(--s2);border:1px solid #ffffff12;color:var(--tx)}
+.pdb.a .pdi,.pdr .pdi{position:relative;width:38px;height:38px;border-radius:11px;background:#7c6cff26;display:grid;place-items:center;flex:none;color:#b9b0ff}
+.pdb .pdi .i,.pdr .pdi .i{width:20px;height:20px}.pdi .pdo{position:absolute;right:-2px;top:-2px;border:2px solid var(--s2);box-sizing:content-box}
+.pdb.a .tx{flex:1;min-width:0}.pdb.a .tx b,.pdr .tx b{display:block;font-size:14.5px}.pdb.a .tx span,.pdr .tx span{display:block;font-size:12px;color:var(--mu);margin-top:1px}
+.pdn{font-style:normal;font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:99px;background:#7c6cff33;color:#c9c2ff;white-space:nowrap}
+.pdb .chv .i{width:16px;height:16px;color:var(--mu);transform:rotate(-90deg)}
+.pdb.b{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:2px 0 10px;padding:2px 16px}
+.pdchip{display:inline-flex;align-items:center;gap:6px;flex:none;padding:7px 12px;border-radius:99px;background:var(--s2);border:1px solid #ffffff14;color:var(--tx);font-size:13px}
+.pdchip .i{width:15px;height:15px}.pdchip em{font-style:normal;font-weight:700;color:var(--mu)}.pdchip.pri{border-color:#7c6cffaa;background:#7c6cff22}
+.pdb.c{display:flex;align-items:center;gap:7px;width:calc(100% - 32px);padding:7px 12px;border-radius:99px;background:var(--s2);border:1px solid #ffffff12;color:var(--tx);font-size:12.5px;text-align:left}
+.pdb.c .i{width:15px;height:15px;flex:none}.pdb.c b{font-weight:650;white-space:nowrap}.pdb.c>span:not(.chv){flex:1;min-width:0;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pdb.c em{font-style:normal;font-weight:700;color:#c9c2ff}.pdb.c .pdo{margin-left:-2px}
+.tag.pd{background:#1d2a4a;color:#9fb8ff;gap:4px;border:0;font-family:inherit}.tag.pd em{font-style:normal;font-weight:700;margin-left:3px;opacity:.85}button.tag.pd{cursor:pointer}.tag.pd.on{background:#17364a;color:#7fd4ff}.tag.pd .i{width:12px;height:12px}
+.pdth-old{position:absolute;right:8px;bottom:8px;z-index:3;display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:99px;background:#000b;color:#fff;font-size:11px;font-weight:700;backdrop-filter:blur(6px);border:0;font-family:inherit}
+.pdth.on{color:#7fd4ff}.pdth .i{width:12px;height:12px}.pdth b{font-weight:700}.pdth em{font-style:normal;opacity:.85}
+.pdbar-old{display:flex;align-items:center;gap:8px;width:100%;margin-top:7px;padding:6px 8px 6px 7px;border-radius:11px;background:#7c6cff1c;border:1px solid #7c6cff40;color:var(--tx);font-size:12px;text-align:left;font-family:inherit;min-width:0}
+.pdbar.on{background:#1f8fd01c;border-color:#3fb2f066}.pdbar>span{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.25}.pdbar>span b{color:var(--tx);font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pdbar>span small{font-size:11px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pdbar em{font-style:normal;font-weight:700;font-size:11px;padding:1px 7px;border-radius:99px;background:#7c6cff33;color:#c9c2ff;white-space:nowrap}
+.pdbar u{display:grid;place-items:center;text-decoration:none;color:var(--mu)}.pdbar u .i{width:14px;height:14px;transform:rotate(-90deg)}
+.pdi3{position:relative;display:grid;place-items:center;width:24px;height:24px;border-radius:8px;background:#7c6cff2e;color:#b9b0ff;flex:none}.pdi3 .i{width:14px;height:14px}.pdi3 .pdo{position:absolute;right:-2px;top:-2px;width:6px;height:6px;border:2px solid #14162a;box-sizing:content-box}
+.erm .pdbar{margin-top:0}
+.tag.pd.mix{padding-left:3px}.pdst2{display:inline-flex;margin-right:1px}.pdst2 i{display:grid;place-items:center;width:18px;height:18px;border-radius:50%;background:#2a3a66;color:#9fb8ff;margin-right:-5px;border:1.5px solid #1d2a4a;box-sizing:content-box}
+.pdst2 i.on{background:#1b4a66;color:#7fd4ff;border-color:#17364a}.pdst2 .i{width:11px;height:11px}.tag.pd.mix>.pdst2+*{margin-left:4px}
+.pdei{position:relative;display:grid;place-items:center;flex:none;border:0;color:#9fb8ff}.erm .pdei.pdon{color:#7fd4ff;background:#1b4a6644}.pdei .i{width:15px;height:15px}
+.pdei .pdo{position:absolute;right:-1px;top:-1px;width:6px;height:6px;border:2px solid #14162a;box-sizing:content-box}.pdei b{position:absolute;right:-4px;bottom:-4px;font-size:9.5px;line-height:13px;min-width:13px;border-radius:7px;background:#7c6cff;color:#fff;text-align:center;font-weight:700}
+.pdav{display:flex;align-items:center;gap:8px;margin-top:6px;padding:0;background:none;border:0;color:var(--mu);font-size:11.5px;font-family:inherit;max-width:100%;min-width:0}
+.pdavs{display:inline-flex;flex:none}.pdavs i{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#2a3a66;color:#9fb8ff;margin-right:-7px;border:2px solid #0f1120;box-sizing:content-box}
+.pdavs i.on{background:#1b4a66;color:#7fd4ff}.pdavs .i{width:12px;height:12px}.pdav .pdt{margin-left:7px;font-weight:600;color:#9fb8ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pdav.on .pdt{color:#7fd4ff}.pdav em{font-style:normal;font-weight:700;color:var(--mu)}
+.pdcr{position:absolute;right:8px;top:8px;z-index:3;display:flex;flex-direction:column;align-items:center;gap:1px;padding:5px 7px 4px;border-radius:12px;background:#000a;color:#fff;backdrop-filter:blur(6px);border:0;font-family:inherit;line-height:1.1}
+.pdcr.on{color:#7fd4ff}.pdcr .i{width:15px;height:15px}.pdcr b{font-size:10px;font-weight:700;letter-spacing:.2px}.pdcr em{font-style:normal;font-size:9.5px;opacity:.85}
+.erm .pdei{box-shadow:0 0 0 1.5px #3fb2f055 inset}
+.pdln{display:flex;align-items:center;gap:6px;margin-top:3px;padding:0;background:none;border:0;color:#9fb8ff;font-size:11.5px;font-weight:600;font-family:inherit;min-width:0;max-width:100%;text-align:left}
+.pdln.on{color:#7fd4ff}.pdln .i{width:13px;height:13px;flex:none}.pdln .pdo{width:6px;height:6px}.pdln span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pdln em{font-style:normal;color:var(--mu);flex:none}
+.erm .eqs:empty{display:none}.erm .pdcap{margin-left:auto}.pdcap{display:inline-flex;align-items:center;gap:4px;flex:none;height:26px;padding:0 9px 0 7px;border-radius:99px;background:#6d7dff1f;border:1px solid #6d7dff55;color:#a9b8ff;font-size:11.5px;font-weight:700;font-family:inherit}
+.pdcap.on{background:#1f8fd01f;border-color:#3fb2f066;color:#7fd4ff}.pdcap .i{width:14px;height:14px}.pdcap em{font-style:normal;opacity:.8;font-size:10.5px}
+.erm .th{overflow:hidden}.pdgl{position:absolute;left:0;right:0;bottom:0;z-index:3;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:18px 9px 7px 40%;background:linear-gradient(to top,#000d,#0000);color:#fff;border:0;font-family:inherit;font-size:11px}
+.pdgl.on b{color:#7fd4ff}.pdgl b{font-weight:700;white-space:nowrap}.pdgl .pdavs i{width:18px;height:18px;border:1.5px solid #0f1120;margin-right:-6px}.pdgl .pdavs .i{width:11px;height:11px}
+.pdl2{margin-top:5px;min-width:0}.pdl2 .tag{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.pdi2{display:inline-flex;align-items:center;gap:2px;font-size:11px;color:#9fb8ff;flex:none}.pdi2.on{color:#7fd4ff}.pdi2 .i{width:13px;height:13px}
+.pdl{display:flex;flex-direction:column;gap:8px}.pdr{display:flex;gap:12px;padding:10px 12px;border-radius:14px;background:var(--s2)}.pdr.me{background:#7c6cff1a}
+.pdr .rg{color:var(--tx)!important;opacity:.85}.pdr .ag{font-size:11.5px!important}
+.pdsw{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:14px;font-size:12.5px;color:var(--mu)}.pdsw span{margin-right:4px}
+.pdsw button{padding:6px 12px;border-radius:99px;background:var(--s2);color:var(--tx);font-size:12.5px;border:1px solid #ffffff14}.pdsw button.on{background:#7c6cff44;border-color:#9c8fff}
 .tag{font-size:11px;line-height:16px;padding:1px 7px;border-radius:99px;background:var(--s2);color:var(--mu);display:inline-flex;align-items:center;white-space:nowrap}
 .seg{display:flex;background:var(--s2);border-radius:11px;padding:3px;gap:2px}
 .seg button{border:0;background:none;color:var(--mu);width:38px;height:32px;border-radius:8px;display:grid;place-items:center;transition:background .2s,color .2s}
@@ -12987,7 +13301,7 @@ html[data-pc] .tpf{width:200px;border-radius:13px}
 .tpr{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .tpl{display:none;font-size:11.5px;font-weight:800;border-radius:99px;padding:2px 9px;color:#10131c;background:#ffb020}.tpl.on{display:inline-block}.tpl.ed{background:#38c6ff}
 html[data-pc] #stage:has(#vc.off){cursor:none}
-.osd{position:absolute;left:50%;top:18%;transform:translate(-50%,-6px) scale(.96);z-index:9;display:flex;align-items:center;gap:9px;padding:9px 16px;border-radius:14px;background:linear-gradient(135deg,#2a2e46ee,#171a29ee);border:1px solid #ffffff2a;color:#fff;font-weight:700;font-size:15px;opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.osd{position:absolute;left:50%;top:9%;transform:translate(-50%,-6px) scale(.96);z-index:9;display:flex;align-items:center;gap:9px;padding:9px 16px;border-radius:14px;background:linear-gradient(135deg,#2a2e46ee,#171a29ee);border:1px solid #ffffff2a;color:#fff;font-weight:700;font-size:15px;opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
 .osd.on{opacity:1;transform:translate(-50%,0) scale(1)}.osd .i{width:20px;height:20px}
 /* ===== ПК: власні курсори (клас curx на <html>; решту робить JS — inline cursor під наведеним елементом) ===== */
 html.curx #stage:has(#vc.off),html.curx #stage:has(#vc.off) *{cursor:none!important}
@@ -13024,8 +13338,10 @@ html[data-pc] .back-d:not(.pop) .sheet h3{padding-right:40px}
 html[data-pc] .sheet[data-kind=cedit]{max-width:none;margin:0;border-radius:20px}
 html[data-pc] .sheet[data-kind=jobs],html[data-pc] .sheet[data-kind=notifs]{width:min(680px,100%)}
 .shx{display:none}
-html[data-pc] .back-d:not(.pop) .shx{display:grid;position:absolute;right:12px;top:12px;z-index:3;width:32px;height:32px;place-items:center;border:0;border-radius:10px;background:#ffffff12;color:var(--tx,#fff);cursor:pointer;padding:0;transition:background .15s}
-html[data-pc] .back-d:not(.pop) .shx:hover{background:#ffffff26}.shx .i{width:17px;height:17px}
+html[data-pc] .back-d:not(.pop) .shx{display:grid;position:absolute;right:14px;top:14px;z-index:5;width:34px;height:34px;place-items:center;border:1px solid #ffffff1c;border-radius:11px;background:linear-gradient(135deg,#2a2e46,#1b1e31);color:#dcd8ff;cursor:pointer;padding:0;transition:background .15s,border-color .15s,color .15s,transform .15s}
+html[data-pc] .back-d:not(.pop) .shx:hover{background:linear-gradient(135deg,#e54858,#b5303f);border-color:#ff8a96aa;color:#fff;transform:scale(1.06)}
+html[data-pc] .back-d:not(.pop) .shx:active{transform:scale(.94)}.shx .i{width:16px;height:16px}
+html[data-pc] .back-d:not(.pop) .sheet .nh{padding-right:48px}
 @keyframes pcdlg{from{opacity:0;transform:translateY(10px) scale(.96)}}
 @keyframes pcdlgo{to{opacity:0;transform:translateY(6px) scale(.97)}}
 html[data-pc] .rgrid>*:hover{transform:translateY(-3px)}
@@ -14207,6 +14523,7 @@ function settingsHTML() {
       <div class="row lgopt${S.view.logo !== false ? '' : ' dis'}"><div class="tx"><b>AnimeVost</b></div><div class="pch">${[['a', 'Лисиця'], ['b', 'Знак']].map(([k, tt]) => `<button data-act="lgv" data-k="logoVost" data-v="${k}" class="${(S.view.logoVost === 'b' ? 'b' : 'a') === k ? 'on' : ''}">${tt}</button>`).join('')}</div></div>
       <div class="row lgopt${S.view.logo !== false ? '' : ' dis'}"><div class="tx"><b>AniLiberty</b></div><div class="pch">${[['red', 'Червоний'], ['purple', 'Фіолетовий']].map(([k, tt]) => `<button data-act="lgv" data-k="logoLib" data-v="${k}" class="${(S.view.logoLib === 'purple' ? 'purple' : 'red') === k ? 'on' : ''}">${tt}</button>`).join('')}</div></div>
       <div class="lvsub">Серії</div>
+      <div class="row"><div class="tx"><b>«Скачано на інших пристроях»</b><span class="d">Вигляд відомостей на блоках серій (стиль «як у пульті»). Показується, лише коли серія є на іншому підключеному пристрої.</span></div><div class="stsel"><select id="pdsel" aria-label="Вигляд">${PDES_OPTS.map(([k, n]) => `<option value="${k}"${PDES() === k ? ' selected' : ''}>${n}</option>`).join('')}</select></div></div>
       <div class="row"><div class="tx"><b>Розмивати скріншоти серій</b><span class="d">Захист від спойлерів у картках серій.</span></div><label class="sw"><input type="checkbox" data-set="blur_thumbs" ${S.set.blur_thumbs ? 'checked' : ''}></label></div>
       ${PC_APP ? `<div class="lvsub">Програма</div>
       <div class="skg ${S.cuOpen === true && S.set.pc_cursor !== false ? 'open' : ''}" id="cug">
@@ -14535,6 +14852,112 @@ function siteIcon(site) {
 const LOGO_OK = {yummyani: 1, aniliberty: 1, animru: 1, animevost: 1};
 
 const lname = it => it.alias || it.title;
+/* ---------- скачано на інших пристроях ---------- */
+S.pdl = [];
+const PDLS = () => 'a';
+const qn_ = q => parseInt(q) || 0;
+const pdlTot = p => Object.values(p.d || {}).reduce((a, x) => a + Object.keys(x.e || {}).length, 0);
+function pdlOrd() {  // порядок: онлайн першими, далі той, де скачано найбільше серій, далі за назвою
+  const live = new Set(((S.sync && S.sync.peers) || []).map(p => p.id));  // без підключених пристроїв (або відʼєднаний) — нічого не показуємо
+  return S.pdl.filter(p => live.has(p.id)).sort((a, b) => (b.online - a.online) || (pdlTot(b) - pdlTot(a)) || a.name.localeCompare(b.name, 'uk'));
+}
+function pdlFor(ids) {  // що скачано на інших пристроях для цього аніме (або групи)
+  const out = [];
+  pdlOrd().forEach(p => {
+    const eps = new Set(); let size = 0, q = '';
+    ids.forEach(id => { const x = (p.d || {})[id]; if (!x) return; size += x.t || 0; Object.entries(x.e || {}).forEach(([n, v]) => { eps.add(id + '|' + n); if (qn_(v[0]) > qn_(q)) q = v[0]; }); });
+    if (eps.size) out.push({p, n: eps.size, size, q, eps});
+  });
+  return out;
+}
+function pdlEp(kid, n) {
+  const out = [];
+  pdlOrd().forEach(p => { const v = (((p.d || {})[kid] || {}).e || {})[String(n)]; if (v) out.push({p, q: v[0] || '', size: v[1] || 0}); });
+  return out;
+}
+const pdDot = p => `<i class="pdo${p.online ? ' on' : ''}"></i>`;
+function pdCard(ids) {  // у бібліотеці: біля власної інфо про скачування
+  const l = pdlFor(ids); if (!l.length) return '';
+  const st = PDLS(), one = x => `<span class="pdc${x.p.online ? ' on' : ''}">${dico(x.p.kind)}<b>${x.n}</b></span>`;
+  if (st === 'c') return `<div class="pdp">${l.slice(0, 3).map(x => `<span class="${x.p.online ? 'on' : ''}">${dico(x.p.kind)}<b>${x.n}</b></span>`).join('')}${l.length > 3 ? `<span><b>+${l.length - 3}</b></span>` : ''}</div>`;
+  if (l.length === 1) return `<div class="pdx"><span class="pdc${l[0].p.online ? ' on' : ''}">${dico(l[0].p.kind)}${ico('download')}<b>${l[0].n}</b>${l[0].size ? `<u>· ${fmtSize(l[0].size)}</u>` : ''}</span></div>`;
+  if (st === 'b' || l.length > 2) return `<div class="pdx"><span class="pdst">${l.slice(0, 3).map(x => dico(x.p.kind)).join('')}</span><span class="pdm">ще на ${l.length} пристр.</span></div>`;
+  return `<div class="pdx">${l.map(x => `<span class="pdc${x.p.online ? ' on' : ''}">${dico(x.p.kind)}<b>${x.n}</b></span>`).join('')}</div>`;
+}
+function pdRanges(set, kid) {  // «1–12, 14»
+  const ns = [...set].map(k => parseFloat(k.split('|')[1])).filter(x => !isNaN(x)).sort((a, b) => a - b), out = [];
+  for (let i = 0; i < ns.length;) { let j = i; while (j + 1 < ns.length && ns[j + 1] - ns[j] <= 1) j++; out.push(i === j ? ns[i] : ns[i] + '–' + ns[j]); i = j + 1; }
+  return out.join(', ');
+}
+function pdBlock(it) {  // у вкладці аніме: пристрій за пріоритетом + перехід до всіх
+  const l = pdlFor([it.id]); if (!l.length) return '';
+  const x = l[0], st = PDLS(), sub = x => [x.n + ' сер.', x.q || '', x.size ? fmtSize(x.size) : ''].filter(Boolean).join(' · ');
+  if (st === 'b') return `<div class="pdb b">${l.map((y, i) => `<button class="pdchip${i === 0 ? ' pri' : ''}" data-act="pdlopen" data-id="${esc(it.id)}">${dico(y.p.kind)}<span>${esc(y.p.name)}</span><em>${y.n}</em>${pdDot(y.p)}</button>`).join('')}</div>`;
+  if (st === 'c') return `<button class="pdb c" data-act="pdlopen" data-id="${esc(it.id)}">${dico(x.p.kind)}${pdDot(x.p)}<b>${esc(x.p.name)}</b><span>${esc(sub(x))}</span>${l.length > 1 ? `<em>+${l.length - 1}</em>` : ''}<span class="chv">${ico('chev')}</span></button>`;
+  return `<button class="pdb a" data-act="pdlopen" data-id="${esc(it.id)}"><div class="pdi">${dico(x.p.kind)}${pdDot(x.p)}</div>
+    <div class="tx"><b>${esc(x.p.name)}</b><span>${x.p.online ? 'онлайн' : 'офлайн'} · ${esc(sub(x))}</span></div>${l.length > 1 ? `<em class="pdn">ще ${l.length - 1}</em>` : ''}<span class="chv">${ico('chev')}</span></button>`;
+}
+/* Відомості «де ще скачано» на блоках серій. Список — змішана мітка (іконки пристроїв + якість і розмір), картки — мітка;
+   блоки як у пульті мають 3 варіанти (a — кружечок у ряду іконок, b — аватари під серією, c — вертикальний значок на мініатюрі). */
+const PDES = () => { try { return localStorage.getItem('pdes') === 'b' ? 'b' : 'a'; } catch (e) { return 'a'; } };
+function pdBtn(kid, n, sm, cls, inner) { return sm ? `<span class="${cls}">${inner}</span>` : `<button class="${cls}" data-act="pdlep" data-id="${esc(kid)}" data-n="${esc(n)}">${inner}</button>`; }
+const pdQS = x => [x.q, x.size ? fmtSize(x.size) : ''].filter(Boolean).join(' · ') || 'є';
+function pdTags(kid, n, sm, mode) {  // список і картки
+  const l = pdlEp(kid, n); if (!l.length || mode === 'rm') return '';
+  const x = l[0], on = x.p.online ? ' on' : '';
+  if (mode === 'list') return pdBtn(kid, n, sm, 'tag pd mix' + on, `<span class="pdst2">${l.slice(0, 3).map(y => `<i class="${y.p.online ? 'on' : ''}">${dico(y.p.kind)}</i>`).join('')}</span>${esc(pdQS(x))}${l.length > 3 ? `<em>+${l.length - 3}</em>` : ''}`);
+  return pdBtn(kid, n, sm, 'tag pd' + on, `${dico(x.p.kind)}${esc(pdQS(x))}${l.length > 1 ? `<em>ще ${l.length - 1}</em>` : ''}`);
+}
+function pdRm(kid, n, sm) {  // блоки як у пульті → {ic: у ряд іконок, row: рядок під назвою, th: на мініатюрі, short: скоротити текст якості}
+  const l = pdlEp(kid, n), o = {ic: '', row: '', th: '', short: false}; if (!l.length) return o;
+  const x = l[0], v = PDES(), on = x.p.online ? ' on' : '', dot = `<i class="pdo${x.p.online ? ' on' : ''}"></i>`;
+  const ics = k => l.slice(0, k).map(y => `<i class="${y.p.online ? 'on' : ''}">${dico(y.p.kind)}</i>`).join('');
+  if (v === 'a') { o.short = true; o.ic = pdBtn(kid, n, sm, 'ei pdei' + (x.p.online ? ' pdon' : ''), `${dico(x.p.kind)}${dot}${l.length > 1 ? `<b>${l.length}</b>` : ''}`); }
+  else if (v === 'b') o.row = pdBtn(kid, n, sm, 'pdln' + on, `${dot}${dico(x.p.kind)}<span>${esc(x.p.name)} · ${esc(pdQS(x))}</span>${l.length > 1 ? `<em>+${l.length - 1}</em>` : ''}`);
+  return o;
+}
+const PDES_OPTS = [['a', 'Кружечок'], ['b', 'Рядок']];
+function pdesStyleHTML() {  // меню вибору вигляду (у налаштуваннях і в меню «де скачано»)
+  return `<div class="pdsw"><span>Блоки як у пульті</span><div class="stsel"><select id="pdsel" aria-label="Вигляд відомостей про інші пристрої">${PDES_OPTS.map(([k, n]) => `<option value="${k}"${PDES() === k ? ' selected' : ''}>${n}</option>`).join('')}</select></div></div>`;
+}
+function pdlEpSheetHTML(s) {
+  const it = item(s.id) || {}, e = (it.episodes || []).find(x => String(x.n) === String(s.n)) || {}, l = pdlEp(s.id, s.n);
+  const ago = t => { const d = Math.max(0, Date.now() / 1000 - t); return d < 90 ? 'щойно' : d < 5400 ? Math.round(d / 60) + ' хв тому' : d < 129600 ? Math.round(d / 3600) + ' год тому' : Math.round(d / 86400) + ' дн тому'; };
+  const me = e.downloaded ? `<div class="pdr me"><div class="pdi">${dico(myKind())}<i class="pdo on"></i></div><div class="tx"><b>Цей пристрій</b><span>${esc([e.q, e.size ? fmtSize(e.size) : ''].filter(Boolean).join(' · ') || 'скачано')}</span></div></div>` : '';
+  return `<h3>Серія ${esc(s.n)} — де скачано</h3><p class="hint" style="margin:-4px 4px 10px;font-size:12px">${esc(lname(it))}</p>
+    <div class="pdl">${me}${l.map(x => `<div class="pdr"><div class="pdi">${dico(x.p.kind)}${pdDot(x.p)}</div><div class="tx"><b>${esc(x.p.name)}</b>
+      <span>${esc([x.q, x.size ? fmtSize(x.size) : ''].filter(Boolean).join(' · ') || 'скачано')}</span><span class="ag">${x.p.online ? 'Онлайн' : 'Офлайн · дані ' + ago(x.p.ts)}</span></div></div>`).join('') || '<p class="hint">На інших пристроях цієї серії немає.</p>'}</div>
+    <button class="btn" data-act="pdlopen" data-id="${esc(s.id)}" style="width:100%;margin-top:12px">Усе аніме на всіх пристроях</button>`;
+}
+function pdlSheetHTML(s) {
+  if (s.n != null) return pdlEpSheetHTML(s);
+  const it = item(s.id) || {}, l = pdlFor([s.id]), ago = t => { const d = Math.max(0, Date.now() / 1000 - t); return d < 90 ? 'щойно' : d < 5400 ? Math.round(d / 60) + ' хв тому' : d < 129600 ? Math.round(d / 3600) + ' год тому' : Math.round(d / 86400) + ' дн тому'; };
+  const me = (it.stats && it.stats.downloaded) ? `<div class="pdr me"><div class="pdi">${dico(myKind())}<i class="pdo on"></i></div><div class="tx"><b>Цей пристрій</b><span>${epsW(it.stats.downloaded)}${it.stats.size ? ' · ' + fmtSize(it.stats.size) : ''}</span></div></div>` : '';
+  return `<h3>Скачано на пристроях</h3><p class="hint" style="margin:-4px 4px 10px;font-size:12px">${esc(lname(it))}</p>
+    <div class="pdl">${me}${l.map(x => `<div class="pdr"><div class="pdi">${dico(x.p.kind)}${pdDot(x.p)}</div><div class="tx"><b>${esc(x.p.name)}</b>
+      <span>${[epsW(x.n), x.q ? 'до ' + x.q : '', x.size ? fmtSize(x.size) : ''].filter(Boolean).join(' · ')}</span>
+      <span class="rg">Серії: ${esc(pdRanges(x.eps))}</span><span class="ag">${x.p.online ? 'Онлайн' : 'Офлайн · дані ' + ago(x.p.ts)}</span></div></div>`).join('') || '<p class="hint">На інших пристроях нічого не скачано.</p>'}</div>
+`;
+}
+function pdlStyleHTML() {
+  const v = PDLS();
+  return `<div class="pdsw"><span>Вигляд</span>${[['a', 'Картка'], ['b', 'Чипи'], ['c', 'Компакт']].map(([k, n]) => `<button class="${v === k ? 'on' : ''}" data-act="pdls" data-v="${k}">${n}</button>`).join('')}</div>`;
+}
+let PDL_SIG = '';
+async function pdlFetch(force) {
+  if (!S.sync || !(S.sync.peers || []).length) { if (S.pdl.length) { S.pdl = []; PDL_SIG = ''; } return; }
+  try {
+    const j = await api('/api/sync_dlall', {force: !!force}), sig = JSON.stringify(j.peers.map(p => [p.id, p.online, p.name, p.d]));
+    if (sig === PDL_SIG) return;
+    PDL_SIG = sig; S.pdl = j.peers;
+    if (S.sheet && S.sheet.kind === 'pdl') renderSheet();
+    const rn = route().name;
+    if (!S.cur && !S.reorder && !S.selMode && !S.sheet && ['home', 'group', 'detail'].includes(rn)) render();
+  } catch (e) {}
+}
+setInterval(() => { if (!document.hidden) pdlFetch(); }, 20000);
+setTimeout(() => pdlFetch(), 3500);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => pdlFetch(), 1200); });
 function gstats(m) { return {watched: m.reduce((a, x) => a + x.stats.watched, 0), total: m.reduce((a, x) => a + x.stats.total, 0), downloaded: m.reduce((a, x) => a + x.stats.downloaded, 0), size: m.reduce((a, x) => a + (x.stats.size || 0), 0), new: m.reduce((a, x) => a + (x.stats.new || 0), 0)}; }
 function cardHTML(it, i, demo, go, G) {
   const st = G ? gstats(G.m) : it.stats, p = covUrl(it), V = S.view;
@@ -14558,10 +14981,11 @@ function cardHTML(it, i, demo, go, G) {
       ${reo ? `<span class="cks">${SEL ? ico('check') : ''}</span>` : ''}
       ${p ? '' : `<span>${esc((it.title || '?')[0])}</span>`}
       ${V.site ? siteIcon(it.site) + ((it.sources || []).length > 1 ? `<span class="srcn">+${it.sources.length - 1}</span>` : '') : ''}
+      ${S.pdl.length && !demo && PDLS() === 'c' ? pdCard(G ? G.m.map(x => x.id) : [it.id]) : ''}
       ${V.badge && st.new ? `<b class="badge">${ico('spark')}${newW(st.new)}</b>` : ''}
       <div class="grad"></div>
       <div class="ct">${cd}${V.seasonOnly && seasonShow(it) ? `<div class="sn">Сезон ${seasonShow(it)}</div>` : ''}<div class="t">${esc(ttl)}</div>
-        ${V.stats ? `<div class="s">${st.watched}/${st.total} · ${ico('download')} ${st.downloaded}<span class="sx">${st.size ? ' · ' + fmtSize(st.size) : ''}${G ? ' · ' + G.m.length + ' аніме' : it.dubbing ? ' · ' + esc(it.dubbing) : ''}</span></div>` : ''}</div>
+        ${V.stats ? `<div class="s">${st.watched}/${st.total} · ${S.pdl.length && st.downloaded ? dico(myKind()) : ''}${ico('download')} ${st.downloaded}<span class="sx">${st.size ? ' · ' + fmtSize(st.size) : ''}${G ? ' · ' + G.m.length + ' аніме' : it.dubbing ? ' · ' + esc(it.dubbing) : ''}</span></div>` : ''}${S.pdl.length && !demo && V.stats && PDLS() !== 'c' ? pdCard(G ? G.m.map(x => x.id) : [it.id]) : ''}</div>
       <i class="pb"><i style="width:${(ratio * 100).toFixed(0)}%"></i></i>
     </div>${G ? '</div>' : ''}
     ${reo ? `<div class="arws"><button class="arw" data-act="mv" data-id="${key}" data-d="top" aria-label="На початок">${ico('prev')}</button>
@@ -14934,23 +15358,25 @@ function epCardHTML(it, e, i) {
       ${e.pos > 5 && !e.watched ? `<span class="rs">${ico('clock')}${fmtT(e.pos)}</span>` : ''}
       <span class="plc"><i>${ico(sm ? 'check' : 'play')}</i></span>
     </div>
-    <div class="inf"><div class="mid" ${sm ? 'data-act="sel"' : ''}><div class="n">Серія ${esc(e.n)}</div>${e.title ? `<div class="tt">${esc(e.title)}</div>` : ''}<div class="tags">${tag}</div></div>
+    <div class="inf"><div class="mid" ${sm ? 'data-act="sel"' : ''}><div class="n">Серія ${esc(e.n)}</div>${e.title ? `<div class="tt">${esc(e.title)}</div>` : ''}<div class="tags">${tag}${pdTags(it.id, e.n, sm, 'cards')}</div></div>
       ${sm ? '' : `<div class="bt"><button class="eye${e.watched ? ' on' : ''}" data-act="watch" aria-label="Переглянуто">${ico('eye')}</button></div>`}</div>
   </div>`;
 }
 
 function epMode() { return S.epView === 'cards' && !S.set.old_cards ? 'list' : S.epView; }  // старий блоковий стиль доступний лише з опцією розробника
 function epRmHTML(it, e, i) {  // «блоки як у пульті» + значки: переглянуто / скачано, якість і розмір текстом
+  const PR = pdRm(it.id, e.n, S.selMode);
   const sel = S.sel.has(String(e.n)), sm = S.selMode, dl = !!e.downloaded;
   const thi = e.th ? `<div class="thi${S.set.blur_thumbs ? ' bl' : ''}" style="background-image:url('/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${dl ? 1 : 0}')"></div>` : '';
   const jb = !dl ? epJob(it.id, e.n) : null;
-  const qt = dl ? [e.q, e.size ? fmtSize(e.size) : ''].filter(Boolean).join(' · ') : jb ? epJobTxt(jb) : ('онлайн' + (e.qs && e.qs.length ? ' · до ' + e.qs[0] : ''));
+  const qt = PR.short === 2 ? '' : dl ? [e.q, e.size ? fmtSize(e.size) : ''].filter(Boolean).join(' · ') : jb ? epJobTxt(jb) : ('онлайн' + (!PR.short && e.qs && e.qs.length ? ' · до ' + e.qs[0] : ''));
   return `<div class="rme erm${ENTER ? ' enter' : ''}${sel ? ' sel' : ''}${e.watched ? ' w' : ''}" data-n="${esc(e.n)}" style="--i:${Math.min(i || 0, 12)}">
     <div class="th" data-act="${sm ? 'sel' : 'play'}">${thi}<span class="num">${esc(e.n)}</span>
       ${sm ? `<span class="ck">${sel ? ico('check') : ''}</span>` : e.new ? `<span class="nw">${ico('spark')}нова</span>` : ''}
-      ${e.pos > 5 && !e.watched ? `<span class="rs">${ico('clock')}${fmtT(e.pos)}</span>` : ''}</div>
+      ${e.pos > 5 && !e.watched ? `<span class="rs">${ico('clock')}${fmtT(e.pos)}</span>` : ''}${PR.th}</div>
     <div class="n">Серія ${esc(e.n)}</div>${e.title ? `<div class="tt">${esc(e.title)}</div>` : ''}
-    <div class="ers">${sm ? `<span class="ei${e.watched ? ' on' : ''}">${ico('eye')}</span>` : `<button class="ei${e.watched ? ' on' : ''}" data-act="watch" aria-label="Переглянуто">${ico('eye')}</button>`}<span class="ei edl${dl || jb ? ' on' : ''}" title="${dl ? 'Скачано' : jb ? 'Завантажується' : 'Не скачано'}">${ico(dl || jb ? 'download' : 'cloud')}</span><span class="eqs">${esc(qt)}</span></div>
+    <div class="ers">${sm ? `<span class="ei${e.watched ? ' on' : ''}">${ico('eye')}</span>` : `<button class="ei${e.watched ? ' on' : ''}" data-act="watch" aria-label="Переглянуто">${ico('eye')}</button>`}<span class="ei edl${dl || jb ? ' on' : ''}" title="${dl ? 'Скачано' : jb ? 'Завантажується' : 'Не скачано'}">${ico(dl || jb ? 'download' : 'cloud')}</span><span class="eqs">${esc(qt)}</span>${PR.ic}</div>
+    ${PR.row}
   </div>`;
 }
 function epHTML(it, e, i) {
@@ -14958,6 +15384,7 @@ function epHTML(it, e, i) {
   const tags = [
     e.downloaded ? '<span class="tag dl">' + ico('download') + 'скачано' + (e.q ? ' · ' + esc(e.q) : '') + (e.size ? ' · ' + fmtSize(e.size) : '') + '</span>'
       : (epJob(it.id, e.n) ? '<span class="tag dl">' + ico('download') + esc(epJobTxt(epJob(it.id, e.n))) + '</span>' : '<span class="tag">' + ico('cloud') + 'онлайн' + (e.qs && e.qs.length ? ' · до ' + esc(e.qs[0]) : '') + '</span>'),
+    pdTags(it.id, e.n, sm, 'list'),
     e.new ? '<span class="tag nw">' + ico('spark') + 'нова</span>' : '',
     e.pos > 5 && !e.watched ? `<span class="tag rs">${ico('clock')}${fmtT(e.pos)}</span>` : '',
   ].join('');
@@ -15035,6 +15462,7 @@ function renderSheet() {
   else if (s.kind === 'jobs') inner = jobsHTML();
   else if (s.kind === 'notifs') inner = notifsHTML();
   else if (s.kind === 'dubs') inner = dubsHTML();
+  else if (s.kind === 'pdl') inner = pdlSheetHTML(s);
   else if (s.kind === 'cmenu' && s.res) inner = `<h3>${esc(s.res.title)}</h3><div class="cm">
      <button data-act="rsshare">${ico('share')} Поділитись</button>
      <button data-act="rslib" data-lp="gpick" data-m="lib">${ico('plus')} Додати в Бібліотеку</button>
@@ -15545,6 +15973,7 @@ async function copyText(t) {
   }
 }
 /* ---------- редактор картки: назва, обкладинка, сезон ---------- */
+const CMAX = 5;  // власних обкладинок на одне аніме
 function ceditHTML(s) {
   const it = item(s.id) || {};
   if (s.fit) return `<h3>Підігнати обкладинку</h3><p style="color:var(--mu);font-size:13px;margin:0 0 8px;text-align:center">Перетягніть зображення, колесом або повзунком змініть масштаб.</p>
@@ -15555,17 +15984,19 @@ function ceditHTML(s) {
   const ttl = s.name.trim() || it.title || '';
   const lab = sn ? `<div class="sn">Сезон ${sn}</div>` : '';
   const stdBg = it.meta && it.meta.poster ? `background-image:url('${esc(it.meta.poster)}')` : '';
-  const cusBg = s.cov.fitUrl ? `background-image:url('${esc(s.cov.fitUrl)}')` : '';
-  const mini = (k, bg, cap, extra) => `<${k === 'cus' && !s.cov.has ? 'label for="cefile"' : 'div data-act="cemode"'} class="cep ${k}${s.mode === k ? ' on' : ''}" data-m="${k}"><span class="ck">${ico('check')}</span>
-    <div class="card"><div class="poster" style="${bg}${bg ? '' : 'background-image:linear-gradient(160deg,#2b2f4d,#171926)'}">${k === 'cus' && !bg ? `<div class="cepa"><div>${ico('plus')}Додати зображення<br>або перетягніть сюди</div></div>` : ''}<div class="grad"></div>
-      <div class="ct">${S.view.title ? `${lab}<div class="t">${esc(ttl)}</div>` : lab}</div></div></div><b>${cap}</b>${extra || ''}</${k === 'cus' && !s.cov.has ? 'label' : 'div'}>`;
+  const slots = s.slots || [];
+  const blk = (cls, i, bg, cap, num, extra) => `<div class="cep ${cls}${s.cur === i ? ' on' : ''}" data-act="cemode" data-i="${i}"><span class="ck">${ico('check')}</span><span class="cen">${num}</span>${cls === 'slot' ? `<button class="cex" data-act="cedel" data-i="${i}" title="Прибрати" aria-label="Прибрати">${ico('close')}</button>` : ''}
+    <div class="card"><div class="poster" style="${bg}${bg ? '' : 'background-image:linear-gradient(160deg,#2b2f4d,#171926)'}"><div class="grad"></div>
+      <div class="ct">${S.view.title ? `${lab}<div class="t">${esc(ttl)}</div>` : lab}</div></div></div><b>${cap}</b>${extra || ''}</div>`;
+  const addBlk = slots.length >= CMAX ? '' : `<div class="cep add" data-act="ceadd"><div class="card"><div class="poster" style="background-image:linear-gradient(160deg,#2b2f4d,#171926)"><div class="cepa"><div>${ico('plus')}Додати<br>або перетягніть</div></div></div></div><b>${slots.length ? 'Додати' : 'Своя'}</b></div>`;
   return `<h3>Редагувати</h3>
     <div class="cet">Назва</div>
     <input class="in" id="cename" type="text" maxlength="120" autocomplete="off" placeholder="${esc(it.title || '')}" value="${esc(s.name)}">
     <p style="color:var(--mu);font-size:12px;margin:6px 2px 0">Лише в бібліотеці. Порожнє поле — оригінальна назва.</p>
     <div class="cet">Обкладинка</div>
-    <div class="ceps">${mini('std', stdBg, 'Стандартна')}${mini('cus', cusBg, 'Своя', s.cov.has ? `<div class="cesub"><label class="cepl" for="cefile">Замінити</label><button data-act="cefit">Підігнати</button></div>` : '')}</div>
-    ${(() => { const pr = (it.cover && it.cover.presets) || []; if (!pr.length && !s.cov.has) return ''; return `<div class="cet">Пресети обкладинок</div><div class="cpr">${pr.map(x => `<button class="cpt${s.cov.pk === x.k ? ' on' : ''}" data-act="cepre" data-k="${x.k}" style="background-image:url('/cover/${esc(s.id)}?pk=${x.k}&v=${x.v || 0}')"><i data-act="cepdel" data-k="${x.k}" title="Видалити пресет">×</i></button>`).join('')}${pr.length < 8 ? `<label class="cpt cpa" for="cefile" title="Додати нову обкладинку">${ico('plus')}</label>` : ''}</div><p style="color:var(--mu);font-size:12px;margin:6px 2px 0">Кожна збережена «Своя» обкладинка стає пресетом — торкніться, щоб швидко перемкнутись.</p>`; })()}
+    <div class="ceps ceps2" id="ceps">${blk('std', -1, stdBg, 'Стандартна', 0)}${slots.map((x, i) => blk('slot', i, `background-image:url('${esc(x.fitUrl)}')`, i ? 'Пресет' : 'Своя', i + 1, s.cur === i ? `<div class="cesub"><button data-act="cerep" data-i="${i}">Замінити</button><button data-act="cefit">Підігнати</button></div>` : '')).join('')}${addBlk}</div>
+    ${slots.length >= 2 ? `<div class="cesw cernd"><div class="tx"><b>Випадкова обкладинка</b><br>Змінюється при кожному запуску програми</div><label class="sw"><input type="checkbox" id="cernd" ${s.rnd.on ? 'checked' : ''}></label></div>
+      ${s.rnd.on ? `<input class="in" id="cernum" type="text" autocomplete="off" spellcheck="false" placeholder="Номери, напр. 1,3 або 1-${slots.length}" value="${esc(s.rnd.sel)}" style="margin-top:8px"><p class="hint cernh">0 — стандартна обкладинка, 1–${slots.length} — власні. Приклади: <b>1,3</b> · <b>1-${slots.length}</b> · <b>0-2</b> · <b>0, 2</b>. Порожнє поле — лише власні.</p>` : ''}` : ''}
     <div class="cet">Підпис сезону</div>
     <div class="seg">${[['auto', 'Авто' + (seasonAuto(it) ? ' · ' + seasonAuto(it) : '')], ['own', 'Свій'], ['none', 'Без']].map(([m, tt]) => `<button data-act="cesn" data-m="${m}" class="${s.sn.m === m ? 'on' : ''}">${tt}</button>`).join('')}</div>
     ${s.sn.m === 'own' ? `<div class="cenum"><button data-act="cenum" data-d="-1">−</button><input class="in" id="cenum" type="number" min="1" max="30" inputmode="numeric" value="${s.sn.n}"><button data-act="cenum" data-d="1">+</button></div>` : ''}
@@ -15579,7 +16010,7 @@ function ceLive() {  // миттєве оновлення підписів на 
 }
 function ceImgReady(s) {
   if (s.cov.img) return Promise.resolve(s.cov.img);
-  return new Promise((res, rej) => { const im = new Image(); im.onload = () => { s.cov.img = im; res(im); }; im.onerror = rej; im.src = s.cov.orig || `/cover/${s.id}?o=1${s.cov.pk && s.cov.use ? '&pk=' + s.cov.pk : ''}&v=${((item(s.id) || {}).cover || {}).v || 0}`; });
+  return new Promise((res, rej) => { const im = new Image(); im.onload = () => { s.cov.img = im; res(im); }; im.onerror = rej; im.src = s.cov.orig || `/cover/${s.id}?o=1${s.cov.k ? '&pk=' + s.cov.k : ''}&v=${s.cov.k ? (((item(s.id) || {}).cover || {}).presets || []).find(q => q.k === s.cov.k)?.v || 0 : ((item(s.id) || {}).cover || {}).v || 0}`; });
 }
 function ceRegion(im, z, cx, cy) {  // ділянка оригіналу 2:3, яку видно в картці: z — масштаб, (cx, cy) — центр у частках зображення
   const iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height;
@@ -15606,9 +16037,13 @@ async function ceLoadFile(f) {
     const orig = cv.toDataURL('image/jpeg', .9), img2 = new Image();
     await new Promise((res, rej) => { img2.onload = res; img2.onerror = rej; img2.src = orig; });
     if (S.sheet !== s) return;
-    s.cov.orig = orig; s.cov.img = img2; s.cov.p = {z: 1, cx: .5, cy: .5}; s.cov.pk = ''; s.cov.use = '';  // нове зображення — новий пресет
-    const c2 = document.createElement('canvas'); c2.width = 400; c2.height = 600; ceDraw(c2, img2, s.cov.p);
-    s.cov.fitUrl = c2.toDataURL('image/jpeg', .88); s.cov.has = true; s.cov.dirty = true; s.mode = 'cus';
+    const ws = {k: '', has: true, orig, img: img2, p: {z: 1, cx: .5, cy: .5}, pk: '', dirty: true};
+    const c2 = document.createElement('canvas'); c2.width = 400; c2.height = 600; ceDraw(c2, img2, ws.p);
+    ws.fitUrl = c2.toDataURL('image/jpeg', .88);
+    const tg = s.target; s.target = null;
+    if (tg != null && tg !== 'new' && s.slots[tg]) { ws.k = s.slots[tg].k; s.wsI = tg; }
+    else { if (s.slots.length >= CMAX) { toast('Максимум ' + CMAX + ' власних обкладинок', true); return; } s.wsI = 'new'; }
+    s.cov = ws;
     A.cefit();  // одразу відкриваємо підгонку
   } catch (e) { toast('Не вдалося відкрити зображення', true); }
 }
@@ -15617,6 +16052,7 @@ document.addEventListener('input', ev => {
   const t = ev.target;
   if (t.id === 'cename') { if (S.sheet) S.sheet.name = t.value; ceLive(); }
   else if (t.id === 'cenum') { if (S.sheet) S.sheet.sn.n = Number(t.value) || 1; ceLive(); }
+  else if (t.id === 'cernum') { if (S.sheet && S.sheet.rnd) S.sheet.rnd.sel = t.value; }
   else if (t.id === 'cfz') { const s = S.sheet; if (s && s.fit) { s.fp.z = Number(t.value); ceFitPaint(); } }
   else if (t.id === 'gpq') { const q = t.value.trim().toLowerCase(); document.querySelectorAll('#gpl .gpr').forEach(b => { b.hidden = !!q && !(b.dataset.q || '').includes(q); }); }
 });
@@ -15636,14 +16072,26 @@ document.addEventListener('input', ev => {
     const s = S.sheet; if (!s || !s.fit || !ev.target.closest || !ev.target.closest('#cfr')) return;
     ev.preventDefault(); s.fp.z = Math.max(1, Math.min(3, s.fp.z - ev.deltaY * 0.002)); const z = $('#cfz'); if (z) z.value = s.fp.z; ceFitPaint();
   }, {passive: false});
-  const over = ev => { const s = S.sheet, c = ev.target.closest && ev.target.closest('.cep.cus'); if (!s || s.kind !== 'cedit' || !c) return false; ev.preventDefault(); return c; };
-  document.addEventListener('dragenter', ev => { const c = over(ev); if (c) c.classList.add('dz'); });
-  document.addEventListener('dragover', ev => { over(ev); });
-  document.addEventListener('dragleave', ev => { const c = ev.target.closest && ev.target.closest('.cep.cus'); if (c && !c.contains(ev.relatedTarget)) c.classList.remove('dz'); });
+  /* Файл можна кинути будь-куди в меню редагування: підсвічується блок «Додати». Підсвітка тримається на dragover (без dragenter/dragleave — вони мерехтять на вкладених елементах) */
   const isF = ev => ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes('Files');
-  document.addEventListener('dragover', ev => { if (isF(ev) && !over(ev)) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'none'; } }, true);  // файл поза «Своєю» карткою не відкриває сторінку
-  document.addEventListener('drop', ev => { if (isF(ev) && !(ev.target.closest && ev.target.closest('.cep.cus'))) ev.preventDefault(); }, true);
-  document.addEventListener('drop', ev => { const c = over(ev); if (!c) return; c.classList.remove('dz'); const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]; if (f) ceLoadFile(f); });
+  const inSheet = ev => { const s = S.sheet; return !!(s && s.kind === 'cedit' && !s.fit && ev.target.closest && ev.target.closest('.sheet')); };
+  let dzT = 0;
+  const dzOff = () => document.querySelectorAll('.cep.dz').forEach(c => c.classList.remove('dz'));
+  document.addEventListener('dragover', ev => {
+    if (!isF(ev)) return;
+    ev.preventDefault();
+    if (inSheet(ev)) { ev.dataTransfer.dropEffect = 'copy'; const c = document.querySelector('.cep.add') || document.querySelector('.cep.on'); if (c) c.classList.add('dz'); clearTimeout(dzT); dzT = setTimeout(dzOff, 160); }
+    else ev.dataTransfer.dropEffect = 'none';
+  }, true);
+  document.addEventListener('drop', ev => {
+    if (!isF(ev)) return;
+    ev.preventDefault(); dzOff(); clearTimeout(dzT);
+    if (!inSheet(ev)) return;
+    const s = S.sheet, f = ev.dataTransfer.files && ev.dataTransfer.files[0]; if (!f) return;
+    s.target = s.slots.length < CMAX ? 'new' : (s.cur >= 0 ? s.cur : null);
+    if (s.target == null) { toast('Максимум ' + CMAX + ' власних обкладинок — виберіть, яку замінити', true); return; }
+    ceLoadFile(f);
+  }, true);
 })();
 /* ---------- ПК: виділення кількох блоків як у списках (Shift — діапазон, Ctrl — окремий) ---------- */
 function libTileKey(c) { return c.dataset.gid || c.dataset.id; }
@@ -15695,6 +16143,10 @@ document.addEventListener('keydown', ev => {  // ПК: Ctrl+A — вибрати
   else if (rn === 'detail' && S.selMode) { ev.preventDefault(); document.querySelectorAll('#root .ep[data-n], #root .ec[data-n], #root .erm[data-n]').forEach(r => S.sel.add(r.dataset.n)); paintSel(); }
 });
 const A = {
+  pdes(el) { try { localStorage.setItem('pdes', el.dataset.v); } catch (e) {} if (S.sheet && S.sheet.kind === 'pdl') renderSheet(); const sv = $('#pdesw'); if (sv) sv.innerHTML = pdesStyleHTML(); if (!S.cur) try { render(); } catch (e) {} },
+  pdlep(el) { if (!pdlEp(el.dataset.id, el.dataset.n).length) return; pdlFetch(true); openSheet('pdl', {id: el.dataset.id, n: el.dataset.n}); },
+  pdlopen(el) { if (!pdlFor([el.dataset.id]).length) return; pdlFetch(true); openSheet('pdl', {id: el.dataset.id}); },
+  pdls(el) { try { localStorage.setItem('pdls', el.dataset.v); } catch (e) {} if (S.sheet && S.sheet.kind === 'pdl') renderSheet(); const sv = $('#pdlsw'); if (sv) sv.innerHTML = pdlStyleHTML(); if (!S.cur && !S.sheet || (S.sheet && S.sheet.kind === 'pdl')) try { render(); } catch (e) {} },
   gpick(el) {
     const m = el.dataset.m;
     let ctx;
@@ -16287,42 +16739,45 @@ const A = {
   cmedit(el) {
     const id = el.dataset.id, it = item(id); if (!it) return;
     const c = it.cover, o = it.season;
-    openSheet('cedit', {id, name: it.alias || '', mode: c && c.on ? 'cus' : 'std',
-      sn: {m: o === 0 ? 'none' : o > 0 ? 'own' : 'auto', n: o > 0 ? o : (seasonAuto(it) || 1)},
-      cov: {has: !!c, fitUrl: c ? `/cover/${id}?v=${c.v}` : '', p: c && c.p && c.p.z ? c.p : null, img: null, orig: null, dirty: false, pk: (c && c.act) || '', use: ''}, fit: null});
+    const slots = ((c && c.presets) || []).map(x => ({k: x.k, has: true, fitUrl: `/cover/${id}?pk=${x.k}&v=${x.v || 0}`, p: x.p && x.p.z ? x.p : null, img: null, orig: null, dirty: false, pk: x.k}));
+    let cur = -1; if (c && c.on) { const i = slots.findIndex(x => x.k === c.act); cur = i >= 0 ? i : -2; }
+    const rnd = {on: !!(c && c.rnd && c.rnd.on), sel: (c && c.rnd && c.rnd.sel) || ''};
+    openSheet('cedit', {id, name: it.alias || '', slots, cur, del: [], rnd, rnd0: JSON.stringify({on: rnd.on, sel: rnd.sel.trim()}), target: null, wsI: null, cov: null,
+      sn: {m: o === 0 ? 'none' : o > 0 ? 'own' : 'auto', n: o > 0 ? o : (seasonAuto(it) || 1)}, fit: null});
   },
   cemode(el) {
     const s = S.sheet; if (!s || s.kind !== 'cedit') return;
-    if (el.dataset.m === 'cus' && !s.cov.has) { const f = $('#cefile'); if (f) f.click(); return; }
-    s.name = ($('#cename') || {}).value ?? s.name; s.mode = el.dataset.m; renderSheet();
+    s.name = ($('#cename') || {}).value ?? s.name; s.cur = Number(el.dataset.i); renderSheet();
   },
-  cepre(el) {  // вибір пресета обкладинки (застосується після «Зберегти»)
+  ceadd() { const s = S.sheet; if (!s || s.kind !== 'cedit') return; s.target = 'new'; const f = $('#cefile'); if (f) f.click(); },
+  cerep(el) { const s = S.sheet; if (!s || s.kind !== 'cedit') return; s.target = Number(el.dataset.i); const f = $('#cefile'); if (f) f.click(); },
+  cedel(el) {
     const s = S.sheet; if (!s || s.kind !== 'cedit') return;
-    const it = item(s.id) || {}, x = ((it.cover && it.cover.presets) || []).find(q => q.k === el.dataset.k); if (!x) return;
+    const i = Number(el.dataset.i), x = s.slots[i]; if (!x) return;
     s.name = ($('#cename') || {}).value ?? s.name;
-    s.cov = {has: true, fitUrl: `/cover/${s.id}?pk=${x.k}&v=${x.v || 0}`, p: x.p && x.p.z ? x.p : null, img: null, orig: null, dirty: false, pk: x.k, use: x.k}; s.mode = 'cus'; renderSheet();
+    if (x.k) s.del.push(x.k);
+    s.slots.splice(i, 1);
+    if (s.cur === i) s.cur = -1; else if (s.cur > i) s.cur--;
+    if (s.slots.length < 2) s.rnd.on = false;
+    renderSheet();
   },
-  async cepdel(el) {
-    const s = S.sheet; if (!s || s.kind !== 'cedit') return;
-    const k = el.dataset.k; s.name = ($('#cename') || {}).value ?? s.name;
-    try { await api('/api/cover', {id: s.id, del: k}); await loadLib(); if (s.cov.pk === k) { s.cov.pk = ''; s.cov.use = ''; } if (S.sheet === s) renderSheet(); } catch (e) { toast(e.message, true); }
-  },
-  cepick() { const f = $('#cefile'); if (f) f.click(); },
-  async cefit() {
+  async cefit(el) {
     const s = S.sheet; if (!s || s.kind !== 'cedit') return;
     s.name = ($('#cename') || {}).value ?? s.name;
+    if (el && el.dataset !== undefined) { const x = s.slots[s.cur]; if (!x) return; s.cov = x; s.wsI = s.cur; }  // кнопка «Підігнати» вибраної обкладинки
     try { await ceImgReady(s); } catch (e) { toast('Оригінал недоступний — виберіть зображення знову', true); return; }
     const p = s.cov.p || {z: 1, cx: .5, cy: .5};
-    s.fitBack = s.cov.p ? {...s.cov.p} : null; s.fp = {z: p.z || 1, cx: p.cx ?? .5, cy: p.cy ?? .5}; s.fit = true; renderSheet(); ceFitPaint();
+    s.fp = {z: p.z || 1, cx: p.cx ?? .5, cy: p.cy ?? .5}; s.fit = true; renderSheet(); ceFitPaint();
   },
-  cefitno() { const s = S.sheet; if (!s) return; s.fit = false; if (!s.cov.dirty && !s.cov.has) s.mode = 'std'; renderSheet(); },
+  cefitno() { const s = S.sheet; if (!s) return; s.fit = false; renderSheet(); },
   cefitok() {
-    const s = S.sheet; if (!s || !s.cov.img) return;
+    const s = S.sheet; if (!s || !s.cov || !s.cov.img) return;
     const cv = document.createElement('canvas'); cv.width = 400; cv.height = 600; ceDraw(cv, s.cov.img, s.fp);
-    if (!s.cov.orig && s.cov.use) {  // підганяємо збережений пресет: його оригінал треба передати серверу разом із новою підгонкою
-      try { const im = s.cov.img, k = Math.min(1, 1400 / Math.max(im.naturalWidth, im.naturalHeight)), oc = document.createElement('canvas'); oc.width = Math.round(im.naturalWidth * k); oc.height = Math.round(im.naturalHeight * k); oc.getContext('2d').drawImage(im, 0, 0, oc.width, oc.height); s.cov.orig = oc.toDataURL('image/jpeg', .9); } catch (e) {}
-    }
-    s.cov.fitUrl = cv.toDataURL('image/jpeg', .88); s.cov.p = {...s.fp}; s.cov.dirty = true; s.cov.has = true; s.mode = 'cus'; s.fit = false; renderSheet();
+    const ws = s.cov; ws.fitUrl = cv.toDataURL('image/jpeg', .88); ws.p = {...s.fp}; ws.dirty = true; ws.has = true; s.fit = false;
+    if (s.wsI === 'new') { s.slots.push(ws); s.cur = s.slots.length - 1; }
+    else if (s.slots[s.wsI] !== ws) { s.slots[s.wsI] = ws; s.cur = s.wsI; }
+    else s.cur = s.wsI;
+    renderSheet();
   },
   cesn(el) { const s = S.sheet; if (!s) return; s.name = ($('#cename') || {}).value ?? s.name; s.sn.m = el.dataset.m; renderSheet(); },
   cenum(el) { const s = S.sheet; if (!s) return; s.sn.n = Math.max(1, Math.min(30, Number(s.sn.n || 1) + Number(el.dataset.d))); const i = $('#cenum'); if (i) i.value = s.sn.n; ceLive(); },
@@ -16335,10 +16790,14 @@ const A = {
       if (name !== (it.alias || '')) { const r = await api('/api/rename', {id, name}); it.alias = r.alias || ''; }
       const sv = s.sn.m === 'none' ? 'none' : s.sn.m === 'own' ? Math.max(1, Number(s.sn.n) || 1) : null;
       if ((sv === null ? undefined : sv === 'none' ? 0 : sv) !== (it.season === null ? undefined : it.season)) await api('/api/season', {id, value: sv});
-      const had = it.cover, on = s.mode === 'cus' && s.cov.has;
-      if (s.cov.dirty) await api('/api/cover', {id, fit: s.cov.fitUrl, orig: s.cov.orig || undefined, p: s.cov.p, on, preset: s.cov.pk || undefined});
-      else if (s.cov.use && s.cov.use !== (had && had.act)) await api('/api/cover', {id, use: s.cov.use, on});
-      else if (had && !!had.on !== on) await api('/api/cover', {id, on});
+      const had = it.cover;
+      for (const k of s.del) await api('/api/cover', {id, del: k});
+      for (const x of s.slots) if (x.dirty) { const r = await api('/api/cover', {id, slot: x.k || 'new', fit: x.fitUrl, orig: x.orig || undefined, p: x.p}); x.k = r.k; }
+      const sl = s.cur >= 0 ? s.slots[s.cur] : null;
+      if (sl && sl.k) { if (sl.dirty || !(had && had.on && had.act === sl.k)) await api('/api/cover', {id, use: sl.k, on: true}); }
+      else if (s.cur === -1 && had && had.on) await api('/api/cover', {id, on: false});
+      const rn = {on: !!s.rnd.on && s.slots.length >= 2, sel: (s.rnd.sel || '').trim()};
+      if (JSON.stringify(rn) !== s.rnd0 && (s.slots.length || had)) await api('/api/cover', {id, rnd: rn});
       await loadLib(); render(); toast('Збережено', false, 'check');
     } catch (e) { toast(e.message, true); try { await loadLib(); } catch (e2) {} }
   },
@@ -16842,6 +17301,7 @@ document.addEventListener('click', ev => {
   if (el.tagName === 'A') return;
   if (ev.target.closest('label[for]') && !ev.target.closest('label[for]').dataset.act) return;  // <label for=…> (вибір файлу) має спрацювати рідною дією
   if ((el.dataset.act === 'sktog' || el.dataset.act === 'istog' || el.dataset.act === 'ovtog' || el.dataset.act === 'cutog') && ev.target.closest('.sw')) return;  // cutog: клік по перемикачу «Власний курсор» не скасовується
+  if (el.dataset.act === 'backdrop' && ev.target.closest('.sw, input, textarea, select')) return;  // клік по перемикачу/полю всередині шторки не має скасовуватися фоном
   ev.preventDefault();
   f(el, ev);
 });
@@ -16920,6 +17380,8 @@ document.addEventListener('change', ev => {
     const g = $('#isg'); if (g) { g.classList.toggle('open', v); S.isOpen = v; g.querySelectorAll('.row.sub').forEach(r => r.classList.toggle('dis', !v)); }
     return;
   }
+  if (ev.target.id === 'cernd') { const sh = S.sheet; if (sh && sh.rnd) { sh.rnd.on = ev.target.checked; renderSheet(); } return; }
+  if (ev.target.id === 'pdsel') { A.pdes({dataset: {v: ev.target.value}}); return; }
   if (ev.target.id === 'vsel') { S.view.sort = ev.target.value; saveView(); render(); return; }
   if (ev.target.dataset && ev.target.dataset.lv) { S.view[ev.target.dataset.lv] = ev.target.checked; saveView(); paintLvPrev(); if (ev.target.dataset.lv === 'logo') document.querySelectorAll('.lgopt').forEach(e => e.classList.toggle('dis', !ev.target.checked)); return; }
   if (ev.target.dataset && ev.target.dataset.set) {
@@ -17806,6 +18268,45 @@ document.addEventListener('touchmove', ev => { const sp = document.getElementByI
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { ghostFix(); setTimeout(ghostFix, 300); } });
 window.addEventListener('pageshow', ghostFix);
 window.addEventListener('pageshow', audRescue);
+
+/* iOS: після 5–10 хв у фоні WebView інколи «живий» (анімації, відео), але тачі мертві: залишився стан жесту / невидимий шар / зависла прокрутка.
+   При поверненні скидаємо ВЕСЬ тимчасовий стан, прибираємо чужі шари над сторінкою й змушуємо WebKit перерахувати hit-test. Лише iOS — ПК не чіпаємо. */
+let RS_HID = 0;
+function resumeHeal(why) {
+  if (!IOS_APP) return;
+  try { clearTimeout(DR.timer); DR.timer = null; DR.pid = null; DR.aux = null; if (DR.on) drEnd(); } catch (e) {}
+  try { clearTimeout(GP.timer); GP.timer = null; GP.fired = false; } catch (e) {}
+  try { clearTimeout(LP.timer); LP.timer = null; } catch (e) {}
+  try { if (typeof PR !== 'undefined' && PR) { clearTimeout(PR.timer); PR.timer = null; } } catch (e) {}
+  try { document.body.classList.remove('pressing', 'dragging', 'cgrab'); document.documentElement.classList.remove('hsd'); } catch (e) {}
+  try { const sp = document.getElementById('splash'); if (sp && !sp.classList.contains('out')) sp.classList.add('out'); } catch (e) {}
+  try {  // чужі повноекранні шари: що б не було зверху в кількох точках екрана — якщо це не наш інтерфейс, вимикаємо йому тачі
+    const W = innerWidth, H = innerHeight, pts = [[W / 2, H / 2], [W / 2, H * 0.25], [W / 2, H * 0.75], [W * 0.15, H * 0.5], [W * 0.85, H * 0.5]];
+    pts.forEach(([x, y]) => {
+      const el = document.elementFromPoint(x, y); if (!el || el === document.body || el === document.documentElement) return;
+      if (el.closest('#root, #tabs, #hdr, #hdrtog, #player, #sheet, .sheet, .back-d, #layer, #toast, #pr, #bswl, #rcbar, #oppage, #pairlay, header, nav')) return;
+      const cs = getComputedStyle(el);
+      if (cs.position === 'fixed' || cs.position === 'absolute') { el.style.pointerEvents = 'none'; }
+    });
+  } catch (e) {}
+  try { if (!S.sheet && !S.cur && !S.opening) { const ly = document.getElementById('layer'); if (ly && ly.firstChild && !document.querySelector('#oppage,#pairlay')) ly.innerHTML = ''; } } catch (e) {}  // шар лишився, а листа нема — це «привид», що глушить тачі
+  try {  // примусовий перерахунок композиції та прокрутки
+    const y = scrollY; const b = document.body;
+    b.style.transform = 'translateZ(0)'; void b.offsetHeight;
+    requestAnimationFrame(() => { b.style.transform = ''; try { scrollTo(0, y + 1); scrollTo(0, y); } catch (e) {} });
+  } catch (e) {}
+  try { ghostFix(); } catch (e) {}
+  try { if (S.cur) wakeHeal(); else uiStuck(); } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { RS_HID = Date.now(); return; }
+  if (!IOS_APP) return;
+  setTimeout(() => resumeHeal('vis'), 80); setTimeout(() => resumeHeal('vis2'), 900);
+  if (RS_HID && Date.now() - RS_HID > 20000) setTimeout(() => resumeHeal('long'), 2500);  // довга відсутність: ще раз, коли WebKit остаточно прокинувся
+});
+window.addEventListener('pageshow', () => { if (IOS_APP) setTimeout(() => resumeHeal('show'), 120); });
+window.addEventListener('focus', () => { if (IOS_APP && RS_HID && Date.now() - RS_HID > 20000) setTimeout(() => resumeHeal('focus'), 120); });
+window.__resumeHeal = () => resumeHeal('native');  // викликається з Python після повернення з фону
 window.addEventListener('focus', () => { if (S.cur && !V.paused) audRescue(); });
 V.addEventListener('webkitendfullscreen', () => { vcShow(); setTimeout(() => { zmApply(false); uiStuck(); }, 120); });
 /* ---------- власні елементи керування ---------- */
@@ -19523,8 +20024,9 @@ html.curx body.dragging,html.curx body.dragging *,html.curx.cgrab,html.curx.cgra
     if (txtIn && k === 'default') k = 'text';
     prev = t.style.cursor; last = t; t.style.cursor = url(k);
   };
-  document.addEventListener('mouseover', e => { mx = e.clientX; my = e.clientY; set(e.target); }, true);
-  document.addEventListener('mousemove', e => { mx = e.clientX; my = e.clientY; if (e.target !== last) set(e.target); }, true);
+  const hit = e => document.elementFromPoint(e.clientX, e.clientY) || e.target;  // вимкнені кнопки не віддають події миші — беремо реальний елемент під курсором, інакше курсор мерехтить
+  document.addEventListener('mouseover', e => { mx = e.clientX; my = e.clientY; set(hit(e)); }, true);
+  document.addEventListener('mousemove', e => { mx = e.clientX; my = e.clientY; const t = hit(e); if (t !== last) set(t); }, true);
   document.addEventListener('mouseleave', () => { mx = my = -1; clear(); }, true);
   let pend = 0;  // після перемальовування (клік по вкладці/меню) елемент під мишею новий — одразу даємо йому власний курсор, а не системний
   const refresh = force => {

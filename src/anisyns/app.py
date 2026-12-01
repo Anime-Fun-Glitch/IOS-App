@@ -533,6 +533,7 @@ async def _inset_loop(app, wv, view):
     from anisyns import anime_app
     last, tick, ka = None, 0, _KeepAlive()
     act_since, last_rl = 0.0, 0.0
+    bg_since, heal_n = 0.0, 0
     from rubicon.objc import ObjCClass as ObjCClass_
     NSURLRequest_, NSURL_ = ObjCClass_('NSURLRequest'), ObjCClass_('NSURL')
     isl_last, isl_t, isl_port = None, 0.0, None
@@ -602,6 +603,30 @@ async def _inset_loop(app, wv, view):
                     act_since = nw
             else:
                 act_since = 0
+            if st_ != 0:
+                if not bg_since:
+                    bg_since = nw
+            elif bg_since:  # повернулися з фону: після довгої паузи WebKit може лишити тачі «мертвими» — перезбираємо жести й просимо сторінку скинути стан
+                away, bg_since = nw - bg_since, 0.0
+                if away > 4:
+                    heal_n = 5
+            if heal_n > 0 and st_ == 0:
+                heal_n -= 1
+                try:
+                    if heal_n == 4 or heal_n == 1:
+                        wv.userInteractionEnabled = False
+                        wv.userInteractionEnabled = True
+                        try:
+                            sv = wv.scrollView
+                            sv.panGestureRecognizer.enabled = False
+                            sv.panGestureRecognizer.enabled = True
+                            wv.becomeFirstResponder()
+                        except Exception:
+                            pass
+                        wv.setNeedsLayout()
+                    wv.evaluateJavaScript('window.__resumeHeal&&window.__resumeHeal()', completionHandler=None)
+                except Exception:
+                    pass
             pt = anime_app.PULSE[0]
             if act_since and pt > 0 and nw - act_since > 12 and nw - max(pt, act_since) > 12 and nw - last_rl > 45:
                 last_rl = nw
