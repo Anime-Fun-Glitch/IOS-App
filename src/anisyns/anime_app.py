@@ -13372,8 +13372,8 @@ html[data-pc] .back-d:not(.pop) #sb{padding:0 22px 22px}
 html[data-pc] .back-d:not(.pop) .sheet h3{padding-right:40px;min-height:34px;line-height:34px;margin-top:0;margin-bottom:10px}
 html[data-pc] .sheet[data-kind=cedit]{max-width:none;margin:0;border-radius:20px}
 html[data-pc] .sheet[data-kind=jobs],html[data-pc] .sheet[data-kind=notifs]{width:min(680px,100%)}
-.shx{display:none}
-html[data-pc] .back-d:not(.pop) .shx{display:grid;position:absolute;right:14px;top:14px;z-index:5;width:34px;height:34px;place-items:center;border:1px solid #ffffff1c;border-radius:11px;background:linear-gradient(135deg,#2a2e46,#1b1e31);color:#dcd8ff;cursor:pointer;padding:0;transition:background .15s,border-color .15s,color .15s,transform .15s}
+.shx{display:none!important}
+html[data-pc] .back-d:not(.pop) .shx{display:grid!important;position:absolute;right:14px;top:14px;z-index:5;width:34px;height:34px;place-items:center;border:1px solid #ffffff1c;border-radius:11px;background:linear-gradient(135deg,#2a2e46,#1b1e31);color:#dcd8ff;cursor:pointer;padding:0;transition:background .15s,border-color .15s,color .15s,transform .15s}
 html[data-pc] .back-d:not(.pop) .shx:hover{background:linear-gradient(135deg,#e54858,#b5303f);border-color:#ff8a96aa;color:#fff;transform:scale(1.06)}
 html[data-pc] .back-d:not(.pop) .shx:active{transform:scale(.94)}.shx .i{width:16px;height:16px}
 html[data-pc] .back-d:not(.pop) .sheet .nh{padding-right:48px}
@@ -15547,7 +15547,7 @@ function renderSheet() {
   const keepVal = $('#addurl') ? $('#addurl').value : null;
   const sh = $('#layer .sheet');
   if (!sh || sh.dataset.kind !== s.kind || $('#layer .back-d.out')) {
-    $('#layer').innerHTML = `<div class="back-d${s.kind === 'cmenu' || s.kind === 'dmenu' ? ' pop' : ''}" data-act="backdrop"><div class="sheet" data-sheet data-kind="${s.kind}"><button class="shx" data-act="dlg-no" aria-label="Закрити" title="Закрити (Esc)">${ico('close')}</button><div class="grab"></div><div id="sb">${inner}</div></div></div>`;
+    $('#layer').innerHTML = `<div class="back-d${s.kind === 'cmenu' || s.kind === 'dmenu' ? ' pop' : ''}" data-act="backdrop"><div class="sheet" data-sheet data-kind="${s.kind}">${PC_APP ? `<button class="shx" data-act="dlg-no" aria-label="Закрити" title="Закрити (Esc)">${ico('close')}</button>` : ''}<div class="grab"></div><div id="sb">${inner}</div></div></div>`;
     lockScroll(true);
     if (s.kind === 'cmenu' || s.kind === 'dmenu') placePop(s.rect, s.kind === 'dmenu' ? 268 : 0);
   } else {
