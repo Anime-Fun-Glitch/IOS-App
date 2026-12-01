@@ -12200,7 +12200,7 @@ html[data-pc] .net:not(.offline){display:none}
 .cep .cepa .i{width:26px;height:26px;display:block;margin:0 auto 6px;color:var(--ac2,#a99cff)}
 .cep.cdz{border-color:var(--ac2,#a99cff);background:#8174e62a}
 .ceps{justify-content:center}.cep{flex:0 1 200px}
-.ceps.ceps2{justify-content:safe center;overflow-x:auto;overflow-y:hidden;gap:12px;padding:6px 4px 12px;scrollbar-width:thin;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}.ceps2 .cep{flex:0 0 150px}.ceps2 .cesub button{padding:6px 10px}@media (min-width:700px){.ceps2 .cep{flex:0 0 170px}.ceps.ceps2{gap:18px}}
+.ceps.ceps2{justify-content:safe center;overflow-x:auto;overflow-y:hidden;gap:12px;padding:6px 4px 12px;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}.ceps2 .cep{flex:0 0 150px}.ceps2 .cesub button{padding:6px 10px}@media (min-width:700px){.ceps2 .cep{flex:0 0 170px}.ceps.ceps2{gap:18px}}
 .cep .cen{position:absolute;top:14px;right:14px;min-width:20px;height:20px;padding:0 5px;border-radius:10px;background:#000b;color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;z-index:4}
 .cep .cex{position:absolute;top:-3px;right:-3px;z-index:6;width:22px;height:22px;padding:0;border:0;border-radius:50%;background:#2a2d40;color:#fff;display:grid;place-items:center;cursor:pointer;box-shadow:0 0 0 2px var(--s1,#14162a)}
 .cep .cex .i{width:12px;height:12px}.cep .cex:hover{background:#e54858}
@@ -13387,6 +13387,7 @@ html[data-pc] .card.reo .arws{display:none}
 @media (min-width:700px){#root .bar .btn[data-act=reorder]{flex:none;width:auto;min-width:150px;padding-left:18px;padding-right:18px}.dlbar.lbr{width:min(440px,calc(100% - 20px))!important;min-width:0!important;max-width:440px}.dlbar:not(.lbr){max-width:640px}}
 html[data-pc] .dubs,html[data-pc] .srcs{flex-wrap:wrap;overflow-x:hidden;overflow-y:auto;max-height:142px;scrollbar-width:auto;scrollbar-color:auto}  /* стандартні scrollbar-* вимикають кастомну смугу й повертають системну стрілку — тому лише ::-webkit-scrollbar */
 html[data-pc] .dubs::-webkit-scrollbar,html[data-pc] .srcs::-webkit-scrollbar{display:block;width:6px}
+html[data-pc] .ceps2::-webkit-scrollbar{display:block;height:6px}html[data-pc] .ceps2::-webkit-scrollbar-thumb{background:#ffffff30;border-radius:3px}html[data-pc] .ceps2::-webkit-scrollbar-thumb:hover{background:#ffffff4d}html[data-pc] .ceps2::-webkit-scrollbar-track{background:transparent}html[data-pc] .ceps2::-webkit-scrollbar-button{display:none;width:0;height:0}
 html[data-pc] .dubs::-webkit-scrollbar-thumb,html[data-pc] .srcs::-webkit-scrollbar-thumb,html[data-pc] .dublist::-webkit-scrollbar-thumb{background:#ffffff30;border-radius:3px}
 html[data-pc] .dubs::-webkit-scrollbar-track,html[data-pc] .srcs::-webkit-scrollbar-track,html[data-pc] .dublist::-webkit-scrollbar-track{background:transparent}
 html[data-pc] .dublist{scrollbar-width:auto}
