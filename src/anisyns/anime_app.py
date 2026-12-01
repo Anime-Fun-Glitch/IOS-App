@@ -10002,13 +10002,16 @@ def _sep_map(st):
   return out
 
 
-def _sync_flags(e, st):
+def _sync_flags(e, st, kid=None):
   fl = {'a': bool(e.get('archived')), 'al': e.get('alias') or '', 'g': e.get('group') or '', 'gn': e.get('gname') or ''}
   if e.get('season') is not None:
     fl['sn'] = e['season']
   c = e.get('cover')
-  if st.get('sync_covers', True) and isinstance(c, dict) and int(c.get('v') or 0) > 0:
-    fl['cv'] = {'v': int(c['v']), 'on': bool(c.get('on')), 'p': c.get('p') or {}}
+  if st.get('sync_covers', True) and isinstance(c, dict):
+    pr = [{'k': str(x.get('k')), 'p': x.get('p') or {}, 'v': int(x.get('v') or 0)} for x in (c.get('presets') or []) if isinstance(x, dict) and (kid is None or os.path.exists(_cover_path(kid, False, x.get('k'))))]
+    rn = c.get('rnd') or {}
+    if int(c.get('v') or 0) > 0 or pr:  # слоти, активна обкладинка і «випадкова» синхронізуються цілком
+      fl['cv'] = {'v': int(c.get('v') or 0), 'on': bool(c.get('on')), 'p': c.get('p') or {}, 'act': str(c.get('act') or ''), 'pr': pr, 'rn': {'on': bool(rn.get('on')), 'sel': str(rn.get('sel') or '')}}
   return fl
 
 
@@ -10121,7 +10124,7 @@ def _sync_snapshot(st):
           continue
         if t >= 1:
           out[f'p/{kid}/{n}'] = (str(int(t // 10)), round(t, 1), None)
-      fl = _sync_flags(e, st)
+      fl = _sync_flags(e, st, kid)
       out['f/' + kid] = (json.dumps(fl, sort_keys=True), fl, None)
   groups = {}
   with LOCK:
@@ -10248,27 +10251,27 @@ def _sync_create(v):
   return _kid(key)
 
 
-def _sync_cover_pull(kid, dev=None):
-  """Тягне файл власної обкладинки з пристрою, що її змінив (або з будь-якого іншого)."""
+def _sync_cover_pull(kid, dev=None, pk=''):
+  """Тягне файл власної обкладинки (pk — номер слота; порожньо — активна) з пристрою, що її змінив (або з будь-якого іншого)."""
   st = _sync_state()
   ids = ([dev] if dev in st['peers'] else []) + [p for p in st['peers'] if p != dev]
   for pid in ids:
     try:
-      r = _peer_cmd(pid, {'type': 'cover', 'kid': kid}, 20)
+      r = _peer_cmd(pid, {'type': 'cover', 'kid': kid, 'pk': str(pk or '')}, 20)
       raw = base64.b64decode(r.get('fit') or '')
       if raw[:2] != b'\xff\xd8' or len(raw) > 900 * 1024:
         continue
       os.makedirs(_cover_dir(), exist_ok=True)
-      fp = _cover_path(kid)
+      fp = _cover_path(kid, False, pk)
       with open(fp + '.tmp', 'wb') as f:
         f.write(raw)
       os.replace(fp + '.tmp', fp)
       try:
         ro = base64.b64decode(r.get('orig') or '')
         if ro[:2] == b'\xff\xd8' and len(ro) <= 1200 * 1024:
-          with open(_cover_path(kid, True) + '.tmp', 'wb') as f:
+          with open(_cover_path(kid, True, pk) + '.tmp', 'wb') as f:
             f.write(ro)
-          os.replace(_cover_path(kid, True) + '.tmp', _cover_path(kid, True))
+          os.replace(_cover_path(kid, True, pk) + '.tmp', _cover_path(kid, True, pk))
       except Exception:
         pass
       SYNC['gen'] += 1
@@ -10285,6 +10288,11 @@ def _sync_cover_retry():
     miss = [_kid(k) for k, e in library.items() if isinstance(e.get('cover'), dict) and int(e['cover'].get('v') or 0) > 0 and not os.path.exists(_cover_path(_kid(k)))]
   for kid in miss[:3]:
     if _sync_cover_pull(kid):
+      n += 1
+  with LOCK:
+    miss2 = [(_kid(k), str(x.get('k'))) for k, e in library.items() if isinstance(e.get('cover'), dict) for x in (e['cover'].get('presets') or []) if isinstance(x, dict) and not os.path.exists(_cover_path(_kid(k), False, x.get('k')))]
+  for kid, pk in miss2[:3]:
+    if _sync_cover_pull(kid, None, pk):
       n += 1
   return n
 
@@ -10520,14 +10528,41 @@ def _sync_apply_one(st, k, r):
       else:
         e.pop('season', None)
       cv = v.get('cv')
-      if st.get('sync_covers', True) and isinstance(cv, dict) and int(cv.get('v') or 0) > 0:  # без «cv» власну обкладинку не чіпаємо
+      if st.get('sync_covers', True) and isinstance(cv, dict):  # без «cv» власні обкладинки не чіпаємо
         c0 = e.get('cover') or {}
-        if int(cv['v']) >= int(c0.get('v') or 0) and (int(cv['v']) != int(c0.get('v') or 0) or not os.path.exists(_cover_path(kid))):
-          e['cover'] = {'on': bool(cv.get('on')), 'v': int(cv['v']), 'p': cv.get('p') if isinstance(cv.get('p'), dict) else {}, 'presets': c0.get('presets') or [], 'rnd': c0.get('rnd') or {}}  # пресети лишаються локальними
-          threading.Thread(target=_sync_cover_pull, args=(kid, r.get('dev')), daemon=True).start()
-        elif int(cv['v']) == int(c0.get('v') or 0):
-          e['cover'] = {**c0, 'on': bool(cv.get('on')), 'p': cv.get('p') if isinstance(cv.get('p'), dict) else c0.get('p', {})}
-      last[k] = json.dumps(_sync_flags(e, st), sort_keys=True)
+        nv = int(cv.get('v') or 0)
+        loc = {str(x.get('k')): x for x in (c0.get('presets') or []) if isinstance(x, dict)}
+        pulls = []
+        if isinstance(cv.get('pr'), list):
+          new_pr = []
+          for x in cv['pr'][:8]:
+            pk = re.sub(r'[^0-9]', '', str((x or {}).get('k') or ''))[:3]
+            if not pk:
+              continue
+            ent = {'k': pk, 'p': x.get('p') if isinstance(x.get('p'), dict) else {}, 'v': int(x.get('v') or 0)}
+            new_pr.append(ent)
+            if int((loc.get(pk) or {}).get('v') or -1) != ent['v'] or not os.path.exists(_cover_path(kid, False, pk)):
+              pulls.append(pk)
+          for pk in set(loc) - {x['k'] for x in new_pr}:  # слот прибрали на іншому пристрої
+            for o in (False, True):
+              try:
+                os.remove(_cover_path(kid, o, pk))
+              except OSError:
+                pass
+        else:
+          new_pr = list(c0.get('presets') or [])  # старіший пристрій без слотів — свої слоти лишаємо
+        rn = cv.get('rn') if isinstance(cv.get('rn'), dict) else (c0.get('rnd') or {})
+        e['cover'] = {'on': bool(cv.get('on')), 'v': nv, 'p': cv.get('p') if isinstance(cv.get('p'), dict) else {}, 'presets': new_pr,
+                      'act': str(cv['act']) if 'act' in cv else str(c0.get('act') or ''), 'rnd': {'on': bool(rn.get('on')), 'sel': str(rn.get('sel') or '')[:40]}}
+        need_main = nv > 0 and (nv != int(c0.get('v') or 0) or not os.path.exists(_cover_path(kid)))
+        if need_main or pulls:
+          def _pull_all(kid=kid, dev=r.get('dev'), pulls=pulls, need_main=need_main):
+            for pk_ in pulls:
+              _sync_cover_pull(kid, dev, pk_)
+            if need_main:
+              _sync_cover_pull(kid, dev)
+          threading.Thread(target=_pull_all, daemon=True).start()
+      last[k] = json.dumps(_sync_flags(e, st, kid), sort_keys=True)
   return True
 
 
@@ -10807,11 +10842,11 @@ def _sync_command(body, pid=None):
       return {'ok': False, 'error': str(ex)[:200]}
   if body.get('type') == 'cover':
     try:
-      fp = _cover_path(str(body.get('kid') or ''))
+      fp = _cover_path(str(body.get('kid') or ''), False, body.get('pk'))
       with open(fp, 'rb') as f:
         res = {'ok': True, 'fit': base64.b64encode(f.read()).decode()}
       try:
-        op = _cover_path(str(body.get('kid') or ''), True)
+        op = _cover_path(str(body.get('kid') or ''), True, body.get('pk'))
         if os.path.getsize(op) <= 1200 * 1024:
           with open(op, 'rb') as f2:
             res['orig'] = base64.b64encode(f2.read()).decode()
@@ -12163,13 +12198,13 @@ html[data-pc] .net:not(.offline){display:none}
 .cep .ck{position:absolute;top:14px;left:14px;width:22px;height:22px;border-radius:50%;background:var(--ac,#8174e6);color:#fff;display:none;place-items:center;z-index:4}.cep .ck .i{width:14px;height:14px}.cep.on .ck{display:grid}
 .cep .cepa{position:absolute;inset:0;display:grid;place-items:center;text-align:center;font-size:12px;line-height:1.3;color:var(--mu);border:1.5px dashed #ffffff40;border-radius:inherit;padding:10px;z-index:1}
 .cep .cepa .i{width:26px;height:26px;display:block;margin:0 auto 6px;color:var(--ac2,#a99cff)}
-.cep.dz{border-color:var(--ac2,#a99cff);background:#8174e62a}
+.cep.cdz{border-color:var(--ac2,#a99cff);background:#8174e62a}
 .ceps{justify-content:center}.cep{flex:0 1 200px}
-.ceps.ceps2{justify-content:flex-start;overflow-x:auto;gap:8px;padding:4px 2px 10px;scrollbar-width:thin}.ceps2 .cep{flex:1 1 0;min-width:84px;max-width:120px}.ceps2 .cesub{flex-direction:column;gap:4px}.ceps2 .cesub button{width:100%;padding:5px 2px;font-size:11px}
+.ceps.ceps2{justify-content:safe center;overflow-x:auto;overflow-y:hidden;gap:12px;padding:6px 4px 12px;scrollbar-width:thin;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}.ceps2 .cep{flex:0 0 150px}.ceps2 .cesub button{padding:6px 10px}@media (min-width:700px){.ceps2 .cep{flex:0 0 170px}.ceps.ceps2{gap:18px}}
 .cep .cen{position:absolute;top:14px;right:14px;min-width:20px;height:20px;padding:0 5px;border-radius:10px;background:#000b;color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;z-index:4}
 .cep .cex{position:absolute;top:-3px;right:-3px;z-index:6;width:22px;height:22px;padding:0;border:0;border-radius:50%;background:#2a2d40;color:#fff;display:grid;place-items:center;cursor:pointer;box-shadow:0 0 0 2px var(--s1,#14162a)}
 .cep .cex .i{width:12px;height:12px}.cep .cex:hover{background:#e54858}
-.cep.add{border-style:dashed;border-color:#ffffff30}.cep.add .poster{filter:none}.cep.dz{transition:none}
+.cep.add{border-style:dashed;border-color:#ffffff30}.cep.add .poster{filter:none}.cep.cdz{transition:none}
 .cernh{margin:6px 2px 0;font-size:12px;color:var(--mu);line-height:1.45}.cernh b{color:var(--tx)}.cernd .tx b{color:var(--tx);font-size:14px}
 
 label.cep{display:block}
@@ -13332,9 +13367,9 @@ html[data-pc] .cm button:hover,html[data-pc] .sheet .row:hover{background:#fffff
 html[data-pc] .back-d:not(.pop){align-items:center;justify-content:center;padding:28px 24px 24px}
 html[data-pc] .back-d:not(.pop) .sheet{position:relative;width:min(600px,100%);max-height:min(86vh,860px);border-radius:20px;box-shadow:0 26px 90px #000d,0 0 0 1px #ffffff14;animation:pcdlg .22s cubic-bezier(.2,.9,.3,1.08)}
 html[data-pc] .back-d.out:not(.pop) .sheet{animation:pcdlgo .15s forwards}
-html[data-pc] .back-d:not(.pop) .grab{height:18px;cursor:default;pointer-events:none}html[data-pc] .back-d:not(.pop) .grab::before{display:none}
+html[data-pc] .back-d:not(.pop) .grab{height:14px;cursor:default;pointer-events:none}html[data-pc] .back-d:not(.pop) .grab::before{display:none}
 html[data-pc] .back-d:not(.pop) #sb{padding:0 22px 22px}
-html[data-pc] .back-d:not(.pop) .sheet h3{padding-right:40px}
+html[data-pc] .back-d:not(.pop) .sheet h3{padding-right:40px;min-height:34px;line-height:34px;margin-top:0;margin-bottom:10px}
 html[data-pc] .sheet[data-kind=cedit]{max-width:none;margin:0;border-radius:20px}
 html[data-pc] .sheet[data-kind=jobs],html[data-pc] .sheet[data-kind=notifs]{width:min(680px,100%)}
 .shx{display:none}
@@ -13342,6 +13377,7 @@ html[data-pc] .back-d:not(.pop) .shx{display:grid;position:absolute;right:14px;t
 html[data-pc] .back-d:not(.pop) .shx:hover{background:linear-gradient(135deg,#e54858,#b5303f);border-color:#ff8a96aa;color:#fff;transform:scale(1.06)}
 html[data-pc] .back-d:not(.pop) .shx:active{transform:scale(.94)}.shx .i{width:16px;height:16px}
 html[data-pc] .back-d:not(.pop) .sheet .nh{padding-right:48px}
+html[data-pc] .back-d:not(.pop) .sheet .nh{height:34px;margin-top:0;margin-bottom:10px;align-items:center}html[data-pc] .back-d:not(.pop) .sheet .nh h3{padding:0;margin:0;line-height:34px;height:34px}html[data-pc] .back-d:not(.pop) .sheet .nh .btn{height:34px;min-height:0;padding:0 14px;border-radius:11px;margin:0;display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#2a2e46,#1b1e31);border:1px solid #ffffff1c;color:#dcd8ff}html[data-pc] .back-d:not(.pop) .sheet .nh .btn:disabled{opacity:.5}
 @keyframes pcdlg{from{opacity:0;transform:translateY(10px) scale(.96)}}
 @keyframes pcdlgo{to{opacity:0;transform:translateY(6px) scale(.97)}}
 html[data-pc] .rgrid>*:hover{transform:translateY(-3px)}
@@ -16068,6 +16104,10 @@ document.addEventListener('input', ev => {
     s.fp.cx -= dx * (r.rw / fr.clientWidth) / r.iw; s.fp.cy -= dy * (r.rh / fr.clientHeight) / r.ih; ceFitPaint();
   });
   ['pointerup', 'pointercancel'].forEach(e => document.addEventListener(e, () => { if (d) S.noBd = Date.now() + 500; d = null; }));  // відпустили палець поза рамкою — це не клік по фону
+  document.addEventListener('wheel', ev => {  // колесо над рядом обкладинок гортає його вбік, якщо блоки не вміщаються
+    const r = ev.target.closest && ev.target.closest('#ceps'); if (!r || r.scrollWidth <= r.clientWidth + 2 || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+    ev.preventDefault(); r.scrollLeft += ev.deltaY;
+  }, {passive: false});
   document.addEventListener('wheel', ev => {
     const s = S.sheet; if (!s || !s.fit || !ev.target.closest || !ev.target.closest('#cfr')) return;
     ev.preventDefault(); s.fp.z = Math.max(1, Math.min(3, s.fp.z - ev.deltaY * 0.002)); const z = $('#cfz'); if (z) z.value = s.fp.z; ceFitPaint();
@@ -16076,11 +16116,11 @@ document.addEventListener('input', ev => {
   const isF = ev => ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes('Files');
   const inSheet = ev => { const s = S.sheet; return !!(s && s.kind === 'cedit' && !s.fit && ev.target.closest && ev.target.closest('.sheet')); };
   let dzT = 0;
-  const dzOff = () => document.querySelectorAll('.cep.dz').forEach(c => c.classList.remove('dz'));
+  const dzOff = () => document.querySelectorAll('.cep.cdz').forEach(c => c.classList.remove('cdz'));
   document.addEventListener('dragover', ev => {
     if (!isF(ev)) return;
     ev.preventDefault();
-    if (inSheet(ev)) { ev.dataTransfer.dropEffect = 'copy'; const c = document.querySelector('.cep.add') || document.querySelector('.cep.on'); if (c) c.classList.add('dz'); clearTimeout(dzT); dzT = setTimeout(dzOff, 160); }
+    if (inSheet(ev)) { ev.dataTransfer.dropEffect = 'copy'; const c = document.querySelector('.cep.add') || document.querySelector('.cep.on'); if (c) c.classList.add('cdz'); clearTimeout(dzT); dzT = setTimeout(dzOff, 160); }
     else ev.dataTransfer.dropEffect = 'none';
   }, true);
   document.addEventListener('drop', ev => {
