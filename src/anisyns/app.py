@@ -525,6 +525,38 @@ def _native_webview(app, url):
     return wv, child.view
 
 
+def _heal_touch(wv, view, rehost=False):
+    """Лікування «мертвих» дотиків: (за потреби) заново вставити WebView у вікно, скинути всі розпізнавачі жестів, перемкнути взаємодію."""
+    if rehost:
+        try:
+            wv.removeFromSuperview()
+            view.addSubview(wv)
+            _pin(wv, view)
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+        except Exception:
+            pass
+    try:
+        for host_ in (wv, wv.scrollView):
+            grs = host_.gestureRecognizers
+            if grs is not None:
+                for gi in range(int(grs.count)):
+                    gr = grs.objectAtIndex(gi)
+                    gr.enabled = False
+                    gr.enabled = True
+    except Exception:
+        pass
+    try:
+        wv.userInteractionEnabled = False
+        wv.userInteractionEnabled = True
+        wv.scrollView.panGestureRecognizer.enabled = False
+        wv.scrollView.panGestureRecognizer.enabled = True
+        wv.becomeFirstResponder()
+        wv.setNeedsLayout()
+    except Exception:
+        pass
+
+
 async def _inset_loop(app, wv, view):
     """Фоновий цикл (раз на 0,4 с): safe-area → сторінка; раз на ~1,2 с перевіряє Python-сервер і піднімає, якщо iOS його зупинила;
     тримає програму активною (тихе аудіо), коли треба; оновлює Dynamic Island."""
@@ -533,7 +565,7 @@ async def _inset_loop(app, wv, view):
     from anisyns import anime_app
     last, tick, ka = None, 0, _KeepAlive()
     act_since, last_rl = 0.0, 0.0
-    bg_since, heal_n = 0.0, 0
+    bg_since, heal_n, heal_big = 0.0, 0, False
     from rubicon.objc import ObjCClass as ObjCClass_
     NSURLRequest_, NSURL_ = ObjCClass_('NSURLRequest'), ObjCClass_('NSURL')
     isl_last, isl_t, isl_port = None, 0.0, None
@@ -610,20 +642,12 @@ async def _inset_loop(app, wv, view):
                 away, bg_since = nw - bg_since, 0.0
                 if away > 4:
                     heal_n = 5
+                    heal_big = away > 90
             if heal_n > 0 and st_ == 0:
                 heal_n -= 1
                 try:
                     if heal_n == 4 or heal_n == 1:
-                        wv.userInteractionEnabled = False
-                        wv.userInteractionEnabled = True
-                        try:
-                            sv = wv.scrollView
-                            sv.panGestureRecognizer.enabled = False
-                            sv.panGestureRecognizer.enabled = True
-                            wv.becomeFirstResponder()
-                        except Exception:
-                            pass
-                        wv.setNeedsLayout()
+                        _heal_touch(wv, view, rehost=(heal_n == 4 and heal_big))
                     wv.evaluateJavaScript('window.__resumeHeal&&window.__resumeHeal()', completionHandler=None)
                 except Exception:
                     pass
@@ -771,6 +795,20 @@ class AnimeApp(toga.App):
                 raise RuntimeError('plain_wv')  # режим діагностики: штатний WebView Toga без власних надбудов
             self._native_wv, view = _native_webview(self, url)
             wv = self._native_wv
+
+            try:  # дебаг-консоль (в т.ч. віддалена) може з Python перезапустити сторінку чи полікувати дотики, навіть коли JS завис
+                _url = 'http://127.0.0.1:%d/'
+
+                def _hk_reload():
+                    from rubicon.objc import ObjCClass
+                    _on_main(lambda: wv.loadRequest(ObjCClass('NSURLRequest').requestWithURL(ObjCClass('NSURL').URLWithString(_url % int(anime_app.PORT)))))
+
+                def _hk_heal():
+                    _on_main(lambda: _heal_touch(wv, view, rehost=True))
+                anime_app.NATIVE_HOOKS['reload'] = _hk_reload
+                anime_app.NATIVE_HOOKS['heal'] = _hk_heal
+            except Exception:
+                pass
 
             async def _drop_cover(app, **kwargs):
                 import asyncio, time

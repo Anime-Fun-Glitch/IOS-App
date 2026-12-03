@@ -4929,6 +4929,36 @@ def _poster_file(kid):
   return None
 
 
+_POSTER_OK = {}
+
+
+def _poster_ok(pf):
+  """Файл обкладинки справді картинка (не порожній і не збережена сторінка-помилка) — інакше картка в бібліотеці лишається порожньою."""
+  try:
+    k = (pf, os.path.getmtime(pf), os.path.getsize(pf))
+    if k in _POSTER_OK:
+      return _POSTER_OK[k]
+    with open(pf, 'rb') as f:
+      h = f.read(16)
+    ok = k[2] > 300 and (h[:2] == b'\xff\xd8' or h[:4] == b'\x89PNG' or h[:4] == b'GIF8' or (h[:4] == b'RIFF' and h[8:12] == b'WEBP') or h[4:8] == b'ftyp')
+    _POSTER_OK[k] = ok
+    return ok
+  except OSError:
+    return False
+
+
+def _poster_heal(kid, url):
+  """Битий файл обкладинки видаляємо й тихо качаємо наново."""
+  pf = _poster_file(kid)
+  if pf and not _poster_ok(pf):
+    try:
+      os.remove(pf)
+    except OSError:
+      pass
+  if url and url.startswith('http'):
+    threading.Thread(target=cache_poster, args=(kid, url), daemon=True).start()
+
+
 def cache_poster(kid, url):
   """Зберігає обкладинку на диск, щоб вона була доступна офлайн."""
   if not url:
@@ -5131,7 +5161,7 @@ def _note_eps(e, dub, eps):
 
 
 def _probe_height(path):
-  """Висота відео: спершу читаємо MP4 самі, потім ffprobe, а якщо його немає (напр. у Carnets) — розбір виводу `ffmpeg -i`."""
+  """Висота відео: спершу читаємо MP4 самі, потім ffprobe, а якщо його немає (напр. на iPhone) — розбір виводу `ffmpeg -i`."""
   h0 = mp4_height(path)
   if h0:
     return h0
@@ -5263,7 +5293,11 @@ def entry_view(key, e):
   kid = _kid(key)
   meta = dict(e.get('meta') or {})
   meta['related'] = _related_view(e, meta.get('related'))
-  meta['poster'] = f'/poster/{kid}?v={int(os.path.getmtime(_poster_file(kid)))}' if _poster_file(kid) else (
+  _pf = _poster_file(kid)
+  if _pf and not _poster_ok(_pf):
+    _poster_heal(kid, e.get('poster_src') or meta.get('poster'))
+    _pf = None
+  meta['poster'] = f'/poster/{kid}?v={int(os.path.getmtime(_pf))}' if _pf else (
       '/img?u=' + quote(meta['poster'], safe='') if meta.get('poster') else None)
   watched = set(e.get('watched', []))
   newset = set(e.get('new', []))
@@ -5331,6 +5365,7 @@ def entry_view(key, e):
       'quals': sorted(allq, key=qnum, reverse=True),
       'dlq': sorted(dlq, key=qnum, reverse=True),
       'checked': e.get('checked'),
+      'quiet': _quiet_days(e), 'no_arc': bool(e.get('no_arc')),
       'stats': {
           'total': len(eps),
           'watched': sum(1 for x in eps if x['watched']),
@@ -5339,6 +5374,15 @@ def entry_view(key, e):
           'new': sum(1 for x in eps if x['new']),
       },
   }
+
+
+def _quiet_days(e):
+  """Скільки днів нових серій не з'являлось (лише якщо недавно перевіряли) — для автоматичного «Переглянуте», коли сайт не каже «вийшло повністю»."""
+  now = time.time()
+  if now - (e.get('chk_ts') or 0) > 4 * 86400:
+    return 0
+  ref = e.get('last_new_ts') or e.get('added_ts') or 0
+  return int((now - ref) / 86400) if ref else 0
 
 
 def _fill_meta(key):
@@ -5653,7 +5697,7 @@ def _thumb_path(kid, dub, n):
 
 
 def _thumb_from_stream(url, hdrs, path):
-  """Кадр зі стріму без ffmpeg-мережі (у Carnets він часто не вміє https): качаємо один сегмент (або початок mp4) через requests, кадр знімає ffmpeg з локального файлу."""
+  """Кадр зі стріму без ffmpeg-мережі (на iOS ffmpeg часто не вміє https): качаємо один сегмент (або початок mp4) через requests, кадр знімає ffmpeg з локального файлу."""
   tmp = path + '.tmp.ts'
   try:
     sess = requests.Session()
@@ -6623,7 +6667,7 @@ def api_check(kid, bg=False, quiet=False):
       e.pop('arc_auto', None)
     lib_save()
   if new and not e.get('temp') and not e.get('archived'):
-    notif_add('new', kid=kid, title=e['title'], eps=list(new))
+    notif_new(kid, e['title'], list(new))
   return {'new': new}
 
 
@@ -6967,6 +7011,18 @@ def api_season(kid, value):
   return {'ok': True, 'season': e.get('season')}
 
 
+def api_noarc(kid, value):
+  """Виняток: аніме не переносимо в «Переглянуте» автоматично (довгі серіали з перервами)."""
+  key, e = _find(kid)
+  with LOCK:
+    if value:
+      e['no_arc'] = True
+    else:
+      e.pop('no_arc', None)
+  lib_save()
+  return {'ok': True, 'no_arc': bool(value)}
+
+
 def api_rename(kid, name):
   """Власна назва — лише для бібліотеки (картка аніме показує оригінальну). Порожня — повертає оригінальну."""
   key, e = _find(kid)
@@ -7174,6 +7230,84 @@ def notif_add(typ, **kw):
     NOTIFS.append({'id': nid, 'type': typ, 'ts': time.time(), 'read': False, **kw})
     del NOTIFS[:-80]
     _notif_save()
+
+
+NEWQ = {}
+_NEWQ_LOCK = threading.Lock()
+_NEWQ_THR = [False]
+
+
+def _newq_ready(q, now):
+  """Можна показувати, коли синхронізація встигла принести чужі «переглянуто»: щонайменше один обмін після появи серії і жодного обміну просто зараз."""
+  age = now - q['t']
+  if age < 4:
+    return False
+  if age >= 45:  # пристрої недоступні — не тримаємо повідомлення вічно
+    return True
+  st = _sync_state()
+  peers = [pid for pid in st['peers']]
+  if not (st.get('sync') and peers):
+    return True
+  if SYNC.get('xbusy'):
+    return False
+  xd = SYNC.get('xdone') or {}
+  if any(xd.get(pid, 0) > q['t'] for pid in peers):
+    return True
+  return False
+
+
+def _newq_flush():
+  now = time.time()
+  with _NEWQ_LOCK:
+    ready = [(kid, q) for kid, q in NEWQ.items() if _newq_ready(q, now)]
+    for kid, _ in ready:
+      NEWQ.pop(kid, None)
+  for kid, q in ready:
+    try:
+      key, e = _find(kid)
+    except Exception:
+      continue
+    if e.get('temp') or e.get('archived'):
+      continue
+    st = _sync_state()
+    rd = {k2.split('/', 2)[2] for k2, r2 in st['regs'].items() if k2.startswith(f'nr/{kid}/') and r2.get('v')}
+    w = set(e.get('watched') or [])
+    fresh = sorted(x for x in q['eps'] if str(x) not in rd and x not in w)
+    if fresh:
+      notif_add('new', kid=kid, title=e.get('title') or q['title'], eps=fresh)
+
+
+def _newq_runner():
+  while True:
+    time.sleep(2)
+    try:
+      _newq_flush()
+    except Exception:
+      pass
+    with _NEWQ_LOCK:
+      if not NEWQ:
+        _NEWQ_THR[0] = False
+        return
+
+
+def notif_new(kid, title, eps):
+  """Сповіщення про нові серії не йде одразу: спершу даємо синхронізації привезти «переглянуто» з інших пристроїв (інакше після довгої відсутності сиплються старі серії)."""
+  eps = list(eps or [])
+  if not eps:
+    return
+  st = _sync_state()
+  if not (st.get('sync') and st.get('peers')):
+    notif_add('new', kid=kid, title=title, eps=eps)
+    return
+  with _NEWQ_LOCK:
+    q = NEWQ.setdefault(kid, {'t': time.time(), 'title': title, 'eps': set()})
+    q['eps'] |= set(eps)
+    q['title'] = title
+    start = not _NEWQ_THR[0]
+    _NEWQ_THR[0] = True
+  SYNC['wake'].set()
+  if start:
+    threading.Thread(target=_newq_runner, daemon=True).start()
 
 
 def api_notifs_seen(ids=None):
@@ -7982,7 +8116,7 @@ def net_state():
 SETTINGS = {'mobile_download': False, 'auto_skip': False, 'auto_skip_opening': True, 'auto_skip_ending': True, 'auto_next': True,
             'auto_check': True, 'auto_check_hours': 3, 'blur_thumbs': False, 'logging': False, 'multitask': True, 'ios_player': False, 'ios_pl2': False, 'web_inapp': True, 'np_ep_cover': True, 'hide_psave': False, 'auto_arc': True, 'show_scrollbar': False,
             'bg_keep': True, 'bg_check': False, 'island': True, 'island_dl': True, 'island_check': False,
-            'skip_mode': 'instant', 'vol_max': 100, 'own_vol': False, 'plain_wv': False, 'wv_reload': False, 'old_cards': False, 'pc_cursor': True, 'cursor_scale': 100, 'np_cover': 'ep', 'dub_fav': [], 'dub_prio': [], 'dub_seen': [], 'fx_style': 'blocks', 'pl_style': 'neon', 'pl_btns': 'both', 'pl_fx': True, 'dtap': True, 'dtap_pc': 'pip', 'xgest_pc': 'both', 'seek_step': 10, 'recent_min': 3, 'handoff': True, 'rc': True, 'rc_in': True, 'rc_out': True, 'dv2': False, 'xgest': 'both', 'client': {},
+            'skip_mode': 'instant', 'vol_max': 100, 'own_vol': False, 'plain_wv': False, 'wv_reload': False, 'old_cards': False, 'pc_cursor': True, 'cursor_scale': 100, 'np_cover': 'ep', 'dub_fav': [], 'dub_prio': [], 'dub_seen': [], 'fx_style': 'blocks', 'pl_style': 'neon', 'pl_btns': 'both', 'pl_fx': True, 'dtap': True, 'dtap_pc': 'pip', 'xgest_pc': 'both', 'seek_step': 10, 'recent_min': 3, 'handoff': True, 'rc': True, 'rc_in': True, 'rc_out': True, 'dv2': False, 'dbg': False, 'dbg_remote': False, 'dbg_fab': False, 'xgest': 'both', 'client': {},
             'site_order': ['aniliberty', 'yummyani', 'animevost', 'animru'], 'view': {}}
 
 
@@ -8077,6 +8211,9 @@ def api_settings(data=None):
       _log_on() if _logging() else _log_off()
     if data and 'multitask' in data:
       _apply_multitask()
+    if data and SETTINGS.get('dbg') and ('dbg' in data):
+      dbg_install()
+      dbg_log('sys', 'Дебаг увімкнено · ' + time.strftime('%H:%M:%S'))
     if data and 'show_scrollbar' in data:
       try:
         fn = SB_PROVIDER.get('fn')
@@ -8824,6 +8961,7 @@ class Handler(BaseHTTPRequestHandler):
           '/api/rename': lambda: api_rename(b.get('id'), b.get('name')),
           '/api/cover': lambda: api_cover(b),
           '/api/season': lambda: api_season(b.get('id'), b.get('value')),
+          '/api/noarc': lambda: api_noarc(b.get('id'), bool(b.get('value'))),
           '/api/group': lambda: api_group(b.get('ids'), b.get('name'), b.get('gid')),
           '/api/ungroup': lambda: api_ungroup(b.get('ids')),
           '/api/group_rename': lambda: api_group_rename(b.get('gid'), b.get('name')),
@@ -8837,6 +8975,12 @@ class Handler(BaseHTTPRequestHandler):
           '/api/delete_file': lambda: api_delete_file(b.get('id'), b.get('n')),
           '/api/beat': lambda: api_beat(b.get('closed')),
           '/api/pulse': lambda: (PULSE.__setitem__(0, time.time()) or {'ok': True}),
+          '/api/dbg/run': lambda: api_dbg('run', b),
+          '/api/dbg/log': lambda: api_dbg('log', b),
+          '/api/dbg/push': lambda: api_dbg('push', b),
+          '/api/dbg/q': lambda: api_dbg('q', b),
+          '/api/dbg/res': lambda: api_dbg('res', b),
+          '/api/sync_dbg': lambda: api_sync_dbg(b),
           '/api/diag': lambda: api_diag(b),
           '/api/sync_cfg': lambda: api_sync_cfg(b),
           '/api/sync_sep': lambda: api_sync_sep(b),
@@ -8919,6 +9063,12 @@ class Handler(BaseHTTPRequestHandler):
 
   def _poster(self, kid):
     pf = _poster_file(kid.split('?')[0])
+    if pf and not _poster_ok(pf):
+      try:
+        _poster_heal(kid.split('?')[0], (_find(kid.split('?')[0])[1].get('poster_src') or (_find(kid.split('?')[0])[1].get('meta') or {}).get('poster')))
+      except Exception:
+        pass
+      pf = None
     if not pf:
       return self._json({'error': 'no poster'}, 404)
     with open(pf, 'rb') as f:
@@ -9801,10 +9951,16 @@ def _inflight_run(h, fn):
   # які запити виконуються просто зараз: якщо процес помре, у alive.json лишиться, на чому саме
   k = threading.get_ident()
   INFLIGHT[k] = (time.time(), h.command + ' ' + (h.path or '')[:90])
+  t0 = time.time()
   try:
     fn()
   finally:
     INFLIGHT.pop(k, None)
+    try:
+      if '/dbg' not in (h.path or '') and '/sync/command' not in (h.path or ''):
+        REQLOG.append((t0, time.time() - t0, h.command + ' ' + (h.path or '')[:90]))
+    except Exception:
+      pass
 
 
 def _inflight_list():
@@ -10006,6 +10162,8 @@ def _sync_flags(e, st, kid=None):
   fl = {'a': bool(e.get('archived')), 'al': e.get('alias') or '', 'g': e.get('group') or '', 'gn': e.get('gname') or ''}
   if e.get('season') is not None:
     fl['sn'] = e['season']
+  if e.get('no_arc'):
+    fl['na'] = True
   c = e.get('cover')
   if st.get('sync_covers', True) and isinstance(c, dict):
     pr = [{'k': str(x.get('k')), 'p': x.get('p') or {}, 'v': int(x.get('v') or 0)} for x in (c.get('presets') or []) if isinstance(x, dict) and (kid is None or os.path.exists(_cover_path(kid, False, x.get('k'))))]
@@ -10495,7 +10653,7 @@ def _sync_apply_one(st, k, r):
       rd = {k2.split('/', 2)[2] for k2, r2 in st['regs'].items() if k2.startswith(f'nr/{kid}/') and r2.get('v')}
       fresh = [x for x in added if str(x) not in rd and x not in (e.get('watched') or [])]
       if fresh:
-        notif_add('new', kid=kid, title=e.get('title'), eps=fresh)
+        notif_new(kid, e.get('title'), fresh)
     return changed_
   with LOCK:
     if kind == 'w':
@@ -10523,6 +10681,10 @@ def _sync_apply_one(st, k, r):
           e[fld] = v[src]
         else:
           e.pop(fld, None)
+      if v.get('na'):
+        e['no_arc'] = True
+      else:
+        e.pop('no_arc', None)
       if isinstance(v.get('sn'), int):
         e['season'] = v['sn']
       else:
@@ -10799,6 +10961,7 @@ class _SyncHandler(BaseHTTPRequestHandler):
               not hmac.compare_digest(self.headers.get('X-Sync-Sig') or '', _sync_sign(peer['secret'], ts, path, raw)):
         return self._send({'error': 'Не авторизовано', 'gone': not peer}, 401)
       _peer_seen(peer, ip)
+      SYNC.setdefault('xdone', {})[pid] = time.time()
       SYNC['inb'][pid] = time.time()  # цей пристрій щойно звернувся до нас — він точно в мережі (навіть якщо ми до нього ще не достукались)
       if not (SYNC['status'].get(pid) or {}).get('ok'):
         SYNC['status'][pid] = {'ok': True, 't': time.time(), 'sync': bool(st.get('sync')), 'inb': True}
@@ -10861,7 +11024,7 @@ def _sync_command(body, pid=None):
       SYNC['offer'] = {'hid': uuid.uuid4().hex[:10], 'from': str(body.get('from') or '')[:30], 'n': len(vals), 'scope': body.get('scope') if body.get('scope') in SYNC_SCOPES else 'all', 'settings': {k: v for k, v in vals.items() if k in SYNC_SETTINGS_KEYS}, 'ts': time.time()}
     return {'ok': True}
   if body.get('type') == 'ping':
-    return {'ok': True, 'sync': bool(_sync_state().get('sync')), 'pids': list(_sync_state()['peers']), 'rcin': bool(SETTINGS.get('rc') and SETTINGS.get('rc_in'))}
+    return {'ok': True, 'sync': bool(_sync_state().get('sync')), 'pids': list(_sync_state()['peers']), 'rcin': bool(SETTINGS.get('rc') and SETTINGS.get('rc_in')), 'dbg': dbg_remote_on()}
   if body.get('type') == 'unpair' and pid:
     _sync_drop_peer(pid)
     return {'ok': True}
@@ -10944,6 +11107,12 @@ def _sync_command(body, pid=None):
       else:
         stt = {'on': False}
     return {'ok': True, 'state': stt}
+  if body.get('type') in ('dbgp', 'dbgr'):
+    if not dbg_remote_on():
+      return {'ok': False, 'error': 'На цьому пристрої вимкнено віддалений дебаг'}
+    if body['type'] == 'dbgp':
+      return dbg_pull(body.get('since'), body.get('boot'))
+    return dbg_run(str(body.get('mode') or 'cmd'), str(body.get('code') or ''), remote=str(body.get('from') or 'інший пристрій'))
   if body.get('type') == 'pcmd':
     if not (SETTINGS.get('rc') and SETTINGS.get('rc_in')):
       return {'ok': False, 'error': 'На іншому пристрої вимкнено керування пультом'}
@@ -11082,20 +11251,25 @@ def _sync_loop():
     for pid in list(st['peers']):
       try:
         r = _peer_cmd(pid, {'type': 'ping'}, 4)
-        SYNC['status'][pid] = {'ok': True, 't': time.time(), 'sync': bool(r.get('sync')), 'rcin': bool(r.get('rcin', True))}
+        SYNC['status'][pid] = {'ok': True, 't': time.time(), 'sync': bool(r.get('sync')), 'rcin': bool(r.get('rcin', True)), 'dbg': bool(r.get('dbg'))}
         try:
           _sync_mesh(pid, r.get('pids'))
         except Exception:
           pass
         if st.get('sync') and r.get('sync'):
-          _sync_exchange(pid)
+          SYNC['xbusy'] = True
+          try:
+            _sync_exchange(pid)
+            SYNC.setdefault('xdone', {})[pid] = time.time()
+          finally:
+            SYNC['xbusy'] = False
           if n % 3 == 0 and st.get('sync_covers', True):
             _sync_cover_retry()
       except Exception as ex:
         prev = SYNC['status'].get(pid) or {}
         fails = int(prev.get('fails', 0)) + 1
         if time.time() - SYNC['inb'].get(pid, 0) < 25:  # ми до нього не достукуємось, але він до нас так — бачимо його онлайн
-          SYNC['status'][pid] = {'ok': True, 't': time.time(), 'sync': bool(prev.get('sync')), 'rcin': prev.get('rcin', True), 'inb': True, 'fails': fails, 'err': str(ex)[:90]}
+          SYNC['status'][pid] = {'ok': True, 't': time.time(), 'sync': bool(prev.get('sync')), 'rcin': prev.get('rcin', True), 'dbg': bool(prev.get('dbg')), 'inb': True, 'fails': fails, 'err': str(ex)[:90]}
           if time.time() - SYNC['last_rescan'] > 20:
             SYNC['last_rescan'] = time.time()
             threading.Thread(target=_sync_scan_net, daemon=True).start()
@@ -11178,7 +11352,7 @@ def api_sync_state():
     s = SYNC['status'].get(pid) or {}
     peers.append({'id': pid, 'name': p.get('alias') or p.get('name') or pid[:6], 'rname': p.get('name') or '', 'alias': p.get('alias') or '',
                   'kind': p.get('kind') or 'phone', 'xfer': p.get('xfer') or 'std', 'addr': p.get('addr'), 'last': p.get('last') or 0,
-                  'online': bool(s.get('ok') and now - s.get('t', 0) < 45), 'err': '' if s.get('ok') or not s else s.get('err', ''), 'sync': bool(s.get('sync')), 'rcin': bool(s.get('rcin', True))})
+                  'online': bool(s.get('ok') and now - s.get('t', 0) < 45), 'err': '' if s.get('ok') or not s else s.get('err', ''), 'sync': bool(s.get('sync')), 'rcin': bool(s.get('rcin', True)), 'dbgin': bool(s.get('dbg'))})
   found = [f for f in SYNC['found'].values() if now - f['ts'] < 12 and f['id'] not in st['peers']] if _pairing() else []
   pd = SYNC['pending']
   if pd and time.time() > pd['exp']:
@@ -11189,7 +11363,7 @@ def api_sync_state():
   ho = SYNC.get('handoff')
   if ho and time.time() - ho['ts'] > 600:
     SYNC['handoff'] = ho = None
-  return {'offer': ({k: v for k, v in SYNC['offer'].items() if k != 'settings'} if SYNC.get('offer') else None), 'handoff': ho, 'kind': st['kind'], 'sync': bool(st['sync']), 'enabled': bool(st['sync']), 'pairing': _pairing(), 'handoff_on': bool(SETTINGS.get('handoff')), 'rc_on': bool(SETTINGS.get('rc')), 'rc_in': bool(SETTINGS.get('rc_in')), 'rc_out': bool(SETTINGS.get('rc_out')), 'rc_in_on': bool(SETTINGS.get('rc') and SETTINGS.get('rc_in')), 'rc_out_on': bool(SETTINGS.get('rc') and SETTINGS.get('rc_out')), 'name': st['name'], 'id': st['id'], **{'sync_' + g_: bool(st.get('sync_' + g_, True)) for g_ in SYNC_GNAMES}, 'sync_settings': any(st.get('sync_' + g_, True) for g_ in SYNC_GNAMES), 'sep': _sep_map(st), 'sepable': [k for k in SYNC_SETTINGS_KEYS if k not in SYNC_ALWAYS], 'peers': peers,
+  return {'offer': ({k: v for k, v in SYNC['offer'].items() if k != 'settings'} if SYNC.get('offer') else None), 'handoff': ho, 'kind': st['kind'], 'sync': bool(st['sync']), 'enabled': bool(st['sync']), 'pairing': _pairing(), 'handoff_on': bool(SETTINGS.get('handoff')), 'rc_on': bool(SETTINGS.get('rc')), 'dbg_on': bool(SETTINGS.get('dbg')), 'dbg_remote': bool(SETTINGS.get('dbg') and SETTINGS.get('dbg_remote')), 'rc_in': bool(SETTINGS.get('rc_in')), 'rc_out': bool(SETTINGS.get('rc_out')), 'rc_in_on': bool(SETTINGS.get('rc') and SETTINGS.get('rc_in')), 'rc_out_on': bool(SETTINGS.get('rc') and SETTINGS.get('rc_out')), 'name': st['name'], 'id': st['id'], **{'sync_' + g_: bool(st.get('sync_' + g_, True)) for g_ in SYNC_GNAMES}, 'sync_settings': any(st.get('sync_' + g_, True) for g_ in SYNC_GNAMES), 'sep': _sep_map(st), 'sepable': [k for k in SYNC_SETTINGS_KEYS if k not in SYNC_ALWAYS], 'peers': peers,
           'found': found, 'incoming': {'name': pd['name'], 'code': pd['code']} if pd else None,
           'outgoing': {'name': po['name'], 'id': po['id']} if po else None, 'gen': SYNC['gen'], 'ip': _local_ip(), 'port': SYNC_PORT,
           'err': SYNC['srv_err'], 'scanning': now - SYNC['scanning'] < 8}
@@ -11458,6 +11632,544 @@ def api_sync_pjobact(pid, act, kid):
   except Exception:  # дії безпечні при повторі (пауза/продовжити/скасувати/перезапуск), тож один повтор
     time.sleep(0.6)
     return _peer_cmd(pid, body, 8)
+
+
+# ───────── Дебаг-консоль: журнал, команди, віддалений дебаг ─────────
+DBG_BOOT = uuid.uuid4().hex[:8]
+DBG_T0 = time.time()
+DBG_LOG = collections.deque(maxlen=1500)
+DBG_N = [0]
+DBG_JSQ = []  # завдання для JS сторінки (команди з віддаленого дебагу)
+DBG_JS = {'seen': 0.0, 'id': 0}
+DBG_LOCK = threading.Lock()
+NATIVE_HOOKS = {}  # iOS: {'reload': fn, 'heal': fn} — виставляє оболонка
+
+
+def dbg_on():
+  return bool(SETTINGS.get('dbg'))
+
+
+def dbg_remote_on():
+  return bool(SETTINGS.get('dbg') and SETTINGS.get('dbg_remote'))
+
+
+def dbg_log(lv, msg, src='py', ref=None):
+  with DBG_LOCK:
+    DBG_N[0] += 1
+    DBG_LOG.append({'n': DBG_N[0], 't': round(time.time(), 3), 'lv': lv, 's': src, 'm': str(msg)[:4000], 'r': ref})
+    return DBG_N[0]
+
+
+class _DbgTee:
+  def __init__(self, orig, lv):
+    self.orig, self.lv, self.buf = orig, lv, ''
+
+  def write(self, x):
+    try:
+      if self.orig is not None:
+        self.orig.write(x)
+    except Exception:
+      pass
+    try:
+      if SETTINGS.get('dbg') and x:
+        self.buf += str(x)
+        while '\n' in self.buf:
+          ln, self.buf = self.buf.split('\n', 1)
+          if ln.strip():
+            dbg_log(self.lv, ln)
+        if len(self.buf) > 4000:
+          dbg_log(self.lv, self.buf)
+          self.buf = ''
+    except Exception:
+      pass
+    return len(x) if isinstance(x, str) else 0
+
+  def flush(self):
+    try:
+      self.orig and self.orig.flush()
+    except Exception:
+      pass
+
+  def __getattr__(self, k):
+    return getattr(self.orig, k)
+
+
+def dbg_install():
+  """Підслуховуємо print/помилки Python (оригінальний вивід лишається)."""
+  try:
+    if not isinstance(sys.stdout, _DbgTee):
+      sys.stdout = _DbgTee(sys.stdout, 'log')
+    if not isinstance(sys.stderr, _DbgTee):
+      sys.stderr = _DbgTee(sys.stderr, 'err')
+  except Exception:
+    pass
+
+
+def dbg_pull(since=None, boot=None):
+  try:
+    since = int(since or 0)
+  except (TypeError, ValueError):
+    since = 0
+  if boot and boot != DBG_BOOT:
+    since = 0  # інший пристрій перезапустився — читаємо з початку
+  with DBG_LOCK:
+    items = [x for x in DBG_LOG if x['n'] > since][-400:]
+    last = DBG_N[0]
+  js_age = round(time.time() - DBG_JS['seen'], 1) if DBG_JS['seen'] else None
+  return {'ok': True, 'entries': items, 'last': last, 'boot': DBG_BOOT, 'up': int(time.time() - DBG_T0), 'js_age': js_age,
+          'name': _sync_state().get('name') or '', 'kind': _sync_state().get('kind') or '', 'patches': dbg_patch_list_short()}
+
+
+# ───────── Дебаг: журнал запитів, стеки потоків, http-перевірка, ПАТЧІ (вмикаються/вимикаються) ─────────
+REQLOG = collections.deque(maxlen=300)  # (початок, тривалість, 'GET /api/…')
+DBG_PATCH = {'items': {}, 'undo': {}, 'cur': None, 'tmp': set(), 'loaded': False}
+
+
+def _dbg_stacks():
+  import traceback
+  names = {t.ident: t.name for t in threading.enumerate()}
+  out = []
+  for tid, fr in sys._current_frames().items():
+    st = traceback.extract_stack(fr)[-7:]
+    out.append('── %s\n%s' % (names.get(tid, tid), '\n'.join('  %s:%d %s' % (os.path.basename(x.filename), x.lineno, x.name) for x in st)))
+  return '\n'.join(out)
+
+
+def _dbg_http(url):
+  import urllib.request
+  url = url.strip()
+  if not url:
+    return 'використання: http <url>'
+  if not url.startswith('http'):
+    url = ('http://' if re.match(r'^(127\.|localhost|192\.168\.|10\.|172\.)', url) else 'https://') + url
+  t = time.time()
+  try:
+    rq = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+    with urllib.request.urlopen(rq, timeout=12) as r:
+      body = r.read(400)
+      return 'HTTP %s · %.2f с · %s · %s\n%s' % (r.status, time.time() - t, r.headers.get('Content-Type'), r.headers.get('Server') or '', body.decode('utf8', 'replace')[:300])
+  except Exception as ex:
+    return 'ПОМИЛКА після %.2f с: %s' % (time.time() - t, ex)
+
+
+def _patch_path():
+  return os.path.join(BASE_DIR, 'dbg_patches.json')
+
+
+def dbg_patch_load():
+  try:
+    with open(_patch_path(), encoding='utf8') as f:
+      d = json.load(f)
+    DBG_PATCH['items'] = {k: v for k, v in d.items() if isinstance(v, dict) and v.get('code') is not None}
+  except Exception:
+    DBG_PATCH['items'] = {}
+  DBG_PATCH['loaded'] = True
+
+
+def _patch_save():
+  try:
+    tmp = _patch_path() + '.tmp'
+    with open(tmp, 'w', encoding='utf8') as f:
+      json.dump(DBG_PATCH['items'], f, ensure_ascii=False, indent=1)
+    os.replace(tmp, _patch_path())
+  except Exception as ex:
+    dbg_log('err', 'не вдалося зберегти патчі: ' + str(ex))
+
+
+def patch_undo(fn):
+  """Для патчів: зареєструвати функцію відкату (викликається при вимиканні)."""
+  DBG_PATCH['undo'].setdefault(DBG_PATCH['cur'], []).append(fn)
+
+
+def patch_wrap(obj, attr, fn):
+  """Обгортка: patch_wrap(globals(), 'ім\'я_функції', lambda orig, *a, **k: orig(*a, **k)). Відкат — автоматично."""
+  isd = isinstance(obj, dict)
+  orig = obj.get(attr) if isd else getattr(obj, attr)
+
+  def wrapper(*a, **k):
+    return fn(orig, *a, **k)
+  try:
+    wrapper.__name__ = getattr(orig, '__name__', attr)
+  except Exception:
+    pass
+  if isd:
+    obj[attr] = wrapper
+    patch_undo(lambda: obj.__setitem__(attr, orig))
+  else:
+    setattr(obj, attr, wrapper)
+    patch_undo(lambda: setattr(obj, attr, orig))
+  return orig
+
+
+def _patch_js_apply(name, p):
+  dbg_js_enqueue('dbgPatchRun(%s,%s,%s)' % (json.dumps(name), json.dumps(p['code']), json.dumps(p.get('undo') or '')), quiet=False)
+
+
+def _patch_apply(name, tmp=False):
+  p = DBG_PATCH['items'].get(name)
+  if not p:
+    return 'патча «%s» нема' % name
+  if p.get('lang') == 'js':
+    _patch_js_apply(name, p)
+    if tmp:
+      DBG_PATCH['tmp'].add(name)
+    return 'JS-патч «%s» відправлено в сторінку (результат — нижче в журналі)' % name
+  if name in DBG_PATCH['undo'] or name in DBG_PATCH['tmp']:
+    _patch_revert(name)
+  DBG_PATCH['cur'] = name
+  DBG_PATCH['undo'][name] = []
+  try:
+    exec(compile(p['code'], '<patch:%s>' % name, 'exec'), globals())
+  except BaseException as ex:
+    import traceback
+    _patch_revert(name)
+    return 'ПОМИЛКА в патчі «%s» (відкочено): %s' % (name, ''.join(traceback.format_exception_only(type(ex), ex)).strip())
+  finally:
+    DBG_PATCH['cur'] = None
+  if tmp:
+    DBG_PATCH['tmp'].add(name)
+  return 'Python-патч «%s» застосовано' % name
+
+
+def _patch_revert(name):
+  p = DBG_PATCH['items'].get(name) or {}
+  if p.get('lang') == 'js':
+    dbg_js_enqueue('dbgPatchOff(%s)' % json.dumps(name), quiet=False)
+    DBG_PATCH['tmp'].discard(name)
+    return 'JS-патч «%s» знімається (відкат — у сторінці)' % name
+  us = DBG_PATCH['undo'].pop(name, None)
+  DBG_PATCH['tmp'].discard(name)
+  n = 0
+  for fn in reversed(us or []):
+    try:
+      fn()
+      n += 1
+    except Exception as ex:
+      dbg_log('err', 'відкат «%s»: %s' % (name, ex))
+  if p.get('undo'):
+    try:
+      exec(compile(p['undo'], '<patch-undo:%s>' % name, 'exec'), globals())
+      n += 1
+    except Exception as ex:
+      dbg_log('err', 'undo-код «%s»: %s' % (name, ex))
+  if not n:
+    return 'Python-патч «%s» знято, але відкату в ньому нема — повний ефект зникне після restart-server' % name
+  return 'Python-патч «%s» знято (відкотів: %d)' % (name, n)
+
+
+def dbg_patch_list_short():
+  out = []
+  for k, v in DBG_PATCH['items'].items():
+    out.append([k, v.get('lang'), 'on' if v.get('on') else ('try' if k in DBG_PATCH['tmp'] else 'off')])
+  return out
+
+
+def dbg_patch_boot():
+  """Під час запуску: застосувати ввімкнені Python-патчі. Якщо минулого разу запуск обірвався на патчах — вимкнути їх усі."""
+  dbg_patch_load()
+  mk = _patch_path() + '.boot'
+  if os.path.exists(mk):
+    for v in DBG_PATCH['items'].values():
+      v['on'] = False
+    _patch_save()
+    dbg_log('warn', 'Минулий запуск обірвався під час застосування патчів — усі патчі вимкнено (безпечний режим)')
+  on = [k for k, v in DBG_PATCH['items'].items() if v.get('on') and v.get('lang') == 'py']
+  if on:
+    try:
+      open(mk, 'w').write(str(time.time()))
+    except Exception:
+      pass
+    for k in on:
+      dbg_log('sys', _patch_apply(k))
+    try:
+      os.remove(mk)
+    except Exception:
+      pass
+
+
+def _dbg_patch_cmd(arg):
+  if not DBG_PATCH['loaded']:
+    dbg_patch_load()
+  head, _, body = arg.partition('\n')
+  w = head.split()
+  sub = w[0].lower() if w else 'list'
+  nm = w[1] if len(w) > 1 else ''
+  it = DBG_PATCH['items']
+  if sub in ('list', 'ls'):
+    if not it:
+      return 'патчів нема. patch add <ім\'я> <js|py> [нотатка]  + код з нового рядка (відкат: рядок «#--undo--» і код відкату)'
+    return '\n'.join('%s  %-3s  %-4s  %d б  %s' % ('●' if v.get('on') else ('◐' if k in DBG_PATCH['tmp'] else '○'), v.get('lang'), 'ON' if v.get('on') else ('TRY' if k in DBG_PATCH['tmp'] else 'off'), len(v.get('code') or ''), k + ((' — ' + v['note']) if v.get('note') else '')) for k, v in it.items())
+  if sub == 'add':
+    lang = w[2].lower() if len(w) > 2 else ''
+    if not nm or lang not in ('js', 'py') or not body.strip():
+      return 'використання:\npatch add <ім\'я> <js|py> [нотатка]\n<код з нового рядка>\n[#--undo--\n<код відкату>]'
+    code, _, undo = body.partition('#--undo--')
+    if nm in it and nm in DBG_PATCH['undo']:
+      _patch_revert(nm)
+    it[nm] = {'lang': lang, 'code': code.strip('\n'), 'undo': undo.strip('\n'), 'note': ' '.join(w[3:])[:80], 'on': False, 'ts': int(time.time())}
+    if lang == 'py':
+      try:
+        compile(it[nm]['code'], '<patch>', 'exec')
+      except SyntaxError as ex:
+        del it[nm]
+        return 'синтаксична помилка: %s' % ex
+    _patch_save()
+    return 'патч «%s» (%s) збережено, вимкнений. Спробувати до перезапуску: patch try %s · увімкнути: patch on %s' % (nm, lang, nm, nm)
+  if sub == 'alloff':
+    for k in list(it):
+      if it[k].get('on') or k in DBG_PATCH['tmp']:
+        _patch_revert(k)
+      it[k]['on'] = False
+    _patch_save()
+    return 'усі патчі вимкнено'
+  if sub in ('on', 'try', 'off', 'rm', 'show', 'toggle'):
+    if nm not in it:
+      return 'патча «%s» нема. patch list' % nm
+    p = it[nm]
+    if sub == 'toggle':
+      sub = 'off' if (p.get('on') or nm in DBG_PATCH['tmp']) else 'on'
+    if sub == 'show':
+      return '[%s] %s\n%s%s' % (p.get('lang'), p.get('note') or '', p.get('code'), ('\n#--undo--\n' + p['undo']) if p.get('undo') else '')
+    if sub in ('on', 'try'):
+      r = _patch_apply(nm, tmp=(sub == 'try'))
+      if sub == 'on' and not r.startswith('ПОМИЛКА'):
+        p['on'] = True
+        _patch_save()
+        r += ' · збережено: вмикатиметься при кожному запуску'
+      return r
+    if sub == 'off':
+      p['on'] = False
+      _patch_save()
+      return _patch_revert(nm)
+    if sub == 'rm':
+      r = _patch_revert(nm) if (p.get('on') or nm in DBG_PATCH['tmp']) else ''
+      del it[nm]
+      _patch_save()
+      return (r + '\n' if r else '') + 'патч «%s» видалено' % nm
+  return 'patch list | add | on | try | off | toggle | show | rm | alloff'
+
+
+_DBG_HELP = [
+  ('help', 'цей список'), ('clear', 'очистити журнал'), ('info', 'версія, порт, час роботи, пам\'ять, потоки'), ('peers', 'пристрої та зв\'язок'),
+  ('sync', 'стан синхронізації'), ('settings [ключ]', 'налаштування (усі або одне)'), ('set <ключ> <json>', 'змінити налаштування'),
+  ('lib [N]', 'перші N записів бібліотеки'), ('threads', 'активні потоки Python'), ('locks', 'чи не завис якийсь замок'),
+  ('gc', 'прибрати сміття, показати об\'єкти'), ('heal', 'скинути «мертві» дотики (iOS) і стан сторінки'),
+  ('reload-ui', 'перезавантажити сторінку (iOS — нативно, навіть якщо JS завис)'), ('restart-server', 'перезапустити HTTP-сервер Python'),
+  ('py <код>', 'виконати Python (eval/exec)'), ('js <код>', 'виконати JavaScript у сторінці (за замовчуванням, якщо не команда)'),
+  ('state [шлях]', 'JS: дані S (напр. state set.dbg)'), ('route', 'JS: поточний екран'),
+  ('stacks', 'стек кожного потоку Python (де завис)'), ('req [N] / slow / inflight', 'останні запити API, повільні (≥1с), запити в роботі'),
+  ('http <url>', 'перевірити доступність сайту з пристрою'), ('files', 'файли в папці програми'),
+  ('patch list|add|on|try|off|rm|show|alloff', 'тестові патчі коду (вмикаються й вимикаються)')]
+
+
+def _dbg_threads():
+  return '\n'.join('%s%s' % (t.name, ' (daemon)' if t.daemon else '') for t in threading.enumerate())
+
+
+def _dbg_info():
+  import platform
+  mem = ''
+  try:
+    import resource
+    mem = ' · RSS %.0f МБ' % (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024 if sys.platform == 'darwin' else 1024))
+  except Exception:
+    pass
+  return 'порт %s · працює %ds · потоків %d%s\nPython %s · %s\nбібліотека %d · дебаг-журнал %d' % (PORT, time.time() - DBG_T0, threading.active_count(), mem, platform.python_version(), sys.platform, len(library), len(DBG_LOG))
+
+
+def _dbg_cmd(line):
+  parts = line.strip().split(None, 1)
+  name = parts[0].lower() if parts else ''
+  arg = parts[1] if len(parts) > 1 else ''
+  if name == 'help':
+    return '\n'.join('%-22s %s' % (a, b) for a, b in _DBG_HELP)
+  if name == 'clear':
+    with DBG_LOCK:
+      DBG_LOG.clear()
+    return None
+  if name == 'info':
+    return _dbg_info()
+  if name == 'peers':
+    st = _sync_state()
+    out = []
+    for pid, p in st['peers'].items():
+      s = SYNC['status'].get(pid) or {}
+      out.append('%s · %s · %s · %s · %s' % (p.get('alias') or p.get('name'), p.get('kind'), p.get('addr'), 'онлайн' if s.get('ok') and time.time() - s.get('t', 0) < 45 else 'офлайн', s.get('err', '')))
+    return '\n'.join(out) or 'пристроїв немає'
+  if name == 'sync':
+    st = _sync_state()
+    return 'sync=%s · xbusy=%s · xdone=%s · peers=%d' % (st.get('sync'), SYNC.get('xbusy'), {k: int(time.time() - v) for k, v in (SYNC.get('xdone') or {}).items()}, len(st['peers']))
+  if name == 'settings':
+    if arg:
+      return json.dumps(SETTINGS.get(arg.strip()), ensure_ascii=False)
+    return json.dumps({k: v for k, v in SETTINGS.items() if k not in ('client',) and len(json.dumps(v)) < 200}, ensure_ascii=False, indent=1)
+  if name == 'set':
+    k, _, v = arg.partition(' ')
+    if k not in SETTINGS:
+      return 'невідомий ключ: ' + k
+    try:
+      val = json.loads(v)
+    except Exception:
+      val = v
+    api_settings({k: val})
+    return '%s = %s' % (k, json.dumps(SETTINGS.get(k), ensure_ascii=False))
+  if name == 'lib':
+    n = int(arg) if arg.isdigit() else 10
+    return '\n'.join('%s · %s' % (_kid(k), (e.get('title') or '')[:60]) for k, e in list(library.items())[:n])
+  if name == 'threads':
+    return _dbg_threads()
+  if name == 'locks':
+    res = []
+    for nm in ('LOCK', 'SYNC_LOCK'):
+      lk = globals().get(nm)
+      if lk is None:
+        continue
+      ok = lk.acquire(timeout=0.3)
+      if ok:
+        lk.release()
+      res.append('%s: %s' % (nm, 'вільний' if ok else 'ЗАЙНЯТИЙ >0.3с'))
+    return '\n'.join(res)
+  if name == 'gc':
+    import gc
+    n = gc.collect()
+    return 'зібрано %d · об\'єктів %d' % (n, len(gc.get_objects()))
+  if name == 'heal':
+    fn = NATIVE_HOOKS.get('heal')
+    dbg_js_enqueue('window.__resumeHeal&&window.__resumeHeal()', quiet=True)
+    if fn:
+      fn()
+      return 'нативне лікування дотиків запущено + скидання сторінки'
+    return 'скидання сторінки відправлено (нативного лікування тут нема)'
+  if name == 'reload-ui':
+    fn = NATIVE_HOOKS.get('reload')
+    if fn:
+      fn()
+      return 'сторінку перезавантажено нативно'
+    dbg_js_enqueue('location.reload()', quiet=True)
+    return 'команду перезавантаження відправлено сторінці (працює, якщо JS живий)'
+  if name == 'restart-server':
+    threading.Thread(target=lambda: (time.sleep(0.3), restart_server()), daemon=True).start()
+    return 'сервер перезапускається…'
+  if name == 'patch':
+    return _dbg_patch_cmd(parts[1] if len(parts) > 1 else '')
+  if name == 'stacks':
+    return _dbg_stacks()
+  if name == 'http':
+    return _dbg_http(arg)
+  if name in ('req', 'slow'):
+    n = int(arg) if arg.isdigit() else 15
+    rows = [r for r in list(REQLOG) if name == 'req' or r[1] >= 1.0][-n:]
+    return '\n'.join('%s  %6.0f мс  %s' % (time.strftime('%H:%M:%S', time.localtime(t)), d * 1000, c) for t, d, c in rows) or 'нічого'
+  if name == 'inflight':
+    return '\n'.join(_inflight_list()) or 'запитів у роботі нема'
+  if name == 'files':
+    out = []
+    for fn in sorted(os.listdir(BASE_DIR))[:60]:
+      try:
+        out.append('%8d  %s' % (os.path.getsize(os.path.join(BASE_DIR, fn)), fn))
+      except OSError:
+        pass
+    return '\n'.join(out)
+  return '__unknown__'
+
+
+def dbg_js_enqueue(code, quiet=False, ref=None):
+  with DBG_LOCK:
+    DBG_JS['id'] += 1
+    jid = DBG_JS['id']
+    DBG_JSQ.append({'id': jid, 'code': code, 'quiet': quiet, 'ts': time.time()})
+    del DBG_JSQ[:-30]
+  return jid
+
+
+def dbg_run(mode, code, remote=None):
+  """Виконує команду. mode: cmd (вбудовані) | py | js. remote — ім'я пристрою-ініціатора."""
+  code = str(code or '').strip()[:6000]
+  if not code:
+    return {'ok': True}
+  dbg_log('in', ('[' + remote + '] ' if remote else '') + code, 'py' if mode != 'js' else 'js')
+  if mode == 'js':
+    jid = dbg_js_enqueue(code)
+    return {'ok': True, 'queued': jid}
+  box = {}
+
+  def work():
+    try:
+      if mode == 'py':
+        import io
+        import contextlib
+        buf = io.StringIO()
+        g = globals()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+          try:
+            r = eval(compile(code, '<dbg>', 'eval'), g)
+            if r is not None:
+              print(repr(r))
+          except SyntaxError:
+            exec(compile(code, '<dbg>', 'exec'), g)
+        box['out'] = buf.getvalue().rstrip()
+      else:
+        r = _dbg_cmd(code)
+        if r == '__unknown__':
+          box['out'] = 'невідома команда. help — список'
+          box['lv'] = 'err'
+        else:
+          box['out'] = r
+    except BaseException as ex:
+      import traceback
+      box['out'] = ''.join(traceback.format_exception_only(type(ex), ex)).strip()
+      box['lv'] = 'err'
+  th = threading.Thread(target=work, daemon=True)
+  th.start()
+  th.join(25)
+  if th.is_alive():
+    box = {'out': 'час очікування 25 с минув (команда ще виконується)', 'lv': 'warn'}
+  if box.get('out'):
+    dbg_log(box.get('lv') or 'res', box['out'])
+  return {'ok': True}
+
+
+def api_dbg(op, b):
+  if not dbg_on():
+    return {'ok': False, 'error': 'Дебаг вимкнено в налаштуваннях'}
+  if op == 'run':
+    return dbg_run(str(b.get('mode') or 'cmd'), b.get('code'))
+  if op == 'log':
+    r = dbg_pull(b.get('since'), b.get('boot'))
+    if b.get('src'):
+      r['entries'] = [x for x in r['entries'] if x['s'] == b['src'] or x.get('r') == 'job']
+    return r
+  if op == 'push':
+    for x in (b.get('entries') or [])[:60]:
+      if isinstance(x, dict):
+        dbg_log(str(x.get('lv') or 'log')[:5], x.get('m'), 'js')
+    DBG_JS['seen'] = time.time()
+    return {'ok': True}
+  if op == 'q':
+    DBG_JS['seen'] = time.time()
+    with DBG_LOCK:
+      jobs = list(DBG_JSQ)
+      DBG_JSQ.clear()
+    return {'ok': True, 'jobs': jobs}
+  if op == 'patches':
+    if not DBG_PATCH['loaded']:
+      dbg_patch_load()
+    return {'ok': True, 'items': [{'name': k, 'code': v['code'], 'undo': v.get('undo') or ''} for k, v in DBG_PATCH['items'].items() if v.get('on') and v.get('lang') == 'js']}
+  if op == 'res':
+    out = str(b.get('out') or '')
+    if not b.get('quiet') or not b.get('ok'):
+      dbg_log('res' if b.get('ok') else 'err', out, 'js', ref='job')
+    return {'ok': True}
+  return {'ok': False}
+
+
+def api_sync_dbg(b):
+  pid = b.get('peer')
+  st = _sync_state()
+  if b.get('op') == 'run':
+    return _peer_cmd(pid, {'type': 'dbgr', 'mode': str(b.get('mode') or 'cmd')[:4], 'code': str(b.get('code') or '')[:6000], 'from': st['name']}, 28)
+  return _peer_cmd(pid, {'type': 'dbgp', 'since': b.get('since'), 'boot': b.get('boot')}, 6)
+
 
 
 def api_sync_pdl(pid, kid):
@@ -11810,7 +12522,7 @@ def restart_server():
 
 def ignore_sigpipe():
   """Запис у сокет, який клієнт уже закрив (плеєр обірвав запит сегмента), у вбудованому Python без обробників сигналів вбиває весь процес мовчки — без звіту про збій
-  (у Carnets обробники є, тому там це не проявлялось). Ігноруємо SIGPIPE: тоді замість смерті процесу буде звичайний BrokenPipeError."""
+  (в інших середовищах обробники сигналів уже є). Ігноруємо SIGPIPE: тоді замість смерті процесу буде звичайний BrokenPipeError."""
   try:
     import signal
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
@@ -11842,6 +12554,12 @@ def start():
     pass
   _heal_folders()
   settings_load()
+  if SETTINGS.get('dbg'):
+    dbg_install()
+    try:
+      dbg_patch_boot()
+    except Exception as ex:
+      dbg_log('err', 'патчі: ' + str(ex))
   try:
     _apply_multitask()
   except Exception:
@@ -11865,7 +12583,6 @@ def start():
   AC['gen'] += 1
   threading.Thread(target=_autocheck_loop, args=(AC['gen'],), daemon=True).start()
   print(f'✅ Додаток запущено: http://{HOST}:{PORT}/')
-  print('Відкрийте цю адресу в Carnets. Поки Carnets відкритий, додаток працює.')
   print(f'Папка з відео та бібліотекою: {os.path.abspath(BASE_DIR)}')
   return server
 
@@ -12936,6 +13653,59 @@ body{padding-left:var(--lft);padding-right:var(--rgt)}
 .sw input::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.15s}
 .sw input:checked{background:var(--ac)} .sw input:checked::after{left:18px}
 
+/* ── дебаг-консоль ── */
+.dbgpg{position:fixed;inset:0;z-index:3000;background:var(--bg);display:none;flex-direction:column;padding-top:var(--top);padding-bottom:calc(var(--kb,0px) + env(safe-area-inset-bottom,0px))}
+.dbgpg.on{display:flex}
+.dbghd{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line,rgba(255,255,255,.08))}
+.dbghd .tx{flex:1;min-width:0;display:flex;flex-direction:column}
+.dbghd .tx b{font-size:16px}.dbghd .tx span{font-size:12px;opacity:.65;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dbghd .ib{width:38px;height:38px;border-radius:12px;border:0;background:var(--card,rgba(255,255,255,.07));color:inherit;display:grid;place-items:center;cursor:pointer}
+.dbghd .ib svg{width:20px;height:20px}
+.dbghd.sm{padding:6px 8px;gap:6px}.dbghd.sm .ib{width:32px;height:32px;border-radius:10px}.dbghd.sm .sp{flex:1}.dbghd.sm b{font-size:14px}
+.dbgic svg{width:18px;height:18px}
+.dbgbn{display:none;padding:8px 14px;background:rgba(255,170,0,.16);color:#ffb84d;font-size:13px;line-height:1.35}
+.dbgpg.rem .dbgbn{display:block}.dbgbn b{display:block;letter-spacing:.04em;text-transform:uppercase;font-size:12px}
+.dbgpg.rem .dbghd{border-bottom-color:rgba(255,170,0,.5)}
+.dbgflt{display:flex;gap:6px;align-items:center;padding:8px 12px;overflow-x:auto}
+.dbgflt button,.dbgqk button{border:0;border-radius:999px;padding:6px 12px;font-size:13px;background:var(--card,rgba(255,255,255,.07));color:inherit;white-space:nowrap;cursor:pointer}
+.dbgflt button.on{background:var(--acc,#6c8cff);color:#fff}
+.dbgst{margin-left:auto;font-size:12px;font-style:normal;opacity:.8;white-space:nowrap;padding-left:8px}
+.dbgst.ok{color:#5fd38d}.dbgst.warn{color:#ffb84d}.dbgst.bad{color:#ff6b6b}
+.dbglog{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 10px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;user-select:text;-webkit-user-select:text}
+.dl{display:flex;gap:6px;padding:2px 0;border-bottom:1px solid rgba(255,255,255,.04);align-items:baseline}
+.dl .tm{opacity:.45;font-style:normal;flex:none}
+.dl .sb{font-style:normal;flex:none;font-size:10px;padding:1px 5px;border-radius:5px;background:rgba(120,160,255,.22);color:#9db8ff}
+.dl.spy .sb{background:rgba(120,220,160,.2);color:#7fe0a8}
+.dl .tx{white-space:pre-wrap;word-break:break-word;min-width:0}
+.dl.lerr .tx{color:#ff7b7b}.dl.lwarn .tx{color:#ffc15e}.dl.lin .tx{color:#9db8ff}.dl.lres .tx{color:#7fe0a8}.dl.lsys .tx{opacity:.6;font-style:italic}
+.dbgqk{display:flex;gap:6px;overflow-x:auto;padding:6px 12px}
+.dbgin{display:flex;gap:6px;align-items:center;padding:8px 12px calc(8px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line,rgba(255,255,255,.08))}
+.dbgin .pr{opacity:.6;font:14px ui-monospace,Menlo,monospace;max-width:90px;overflow:hidden;white-space:nowrap}
+.dbgin textarea{flex:1;min-width:0;border:0;border-radius:12px;padding:10px 12px;font:16px/1.3 ui-monospace,Menlo,Consolas,monospace;background:var(--card,rgba(255,255,255,.07));color:inherit;outline:none;resize:none;max-height:140px;overflow-y:auto}
+.dbgin{align-items:flex-end}.dbgin button{flex:none}
+.dbgin button{border:0;border-radius:12px;width:40px;height:40px;background:var(--card,rgba(255,255,255,.07));color:inherit;display:grid;place-items:center;cursor:pointer;font-size:16px}
+.dbgin .dbgsend{background:var(--acc,#6c8cff);color:#fff}.dbgin .dbgsend svg{width:18px;height:18px}
+.dbgpg.rem .dbgin .dbgsend{background:#e09a1e}
+.dbgfl{position:fixed;left:8px;right:8px;bottom:calc(var(--kb,0px) + 8px + env(safe-area-inset-bottom,0px));height:min(52vh,420px);z-index:3001;display:none;flex-direction:column;background:var(--bg);border:1px solid var(--line,rgba(255,255,255,.14));border-radius:18px;box-shadow:0 12px 40px rgba(0,0,0,.5);overflow:hidden}
+.dbgfl.on{display:flex}
+.dbgfl .dbgqk{padding:4px 10px}.dbgfl .dbgin{padding:6px 10px}
+@media (min-width:700px){.dbgfl{left:auto;width:460px}}
+.dbgfab{position:fixed;z-index:3002;width:46px;height:46px;border-radius:50%;border:0;background:var(--acc,#6c8cff);color:#fff;display:grid;place-items:center;box-shadow:0 6px 18px rgba(0,0,0,.45);touch-action:none;opacity:.9}
+.dbgfab svg{width:22px;height:22px}.dbgfab.hide{display:none}.dbgfab.drag{transform:scale(1.1)}.dbgfab.act{background:#e0556b}
+.dbgpt{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:0 12px 6px}.dbgpt[hidden]{display:none}
+.dbgpt .ptl{font-size:11px;opacity:.55;text-transform:uppercase;letter-spacing:.05em;flex:none}
+.dbgpt button{border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:4px 10px;font-size:12px;background:transparent;color:inherit;white-space:nowrap;cursor:pointer;opacity:.7}
+.dbgpt button.on{opacity:1;border-color:#5fd38d;color:#5fd38d}.dbgpt button.try{opacity:1;border-color:#ffb84d;color:#ffb84d}
+.dbgfl.win{left:auto;right:auto;bottom:auto;max-height:none;border-radius:14px}
+.dbgfl.win .dbghd.sm{cursor:move;touch-action:none;user-select:none}
+.dbgrs{display:none;position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 55%,rgba(255,255,255,.35) 55%,rgba(255,255,255,.35) 62%,transparent 62%,transparent 72%,rgba(255,255,255,.35) 72%,rgba(255,255,255,.35) 79%,transparent 79%)}
+.dbgfl.win .dbgrs{display:block}
+.dbgfl.rem{border-color:rgba(255,170,0,.6)}
+@media (min-width:700px){.dbglog{font-size:13px}.dbgpg .dbglog,.dbgpg .dbgin,.dbgpg .dbgflt,.dbgpg .dbgqk,.dbgpg .dbgpt{width:100%;max-width:1100px;margin-left:auto;margin-right:auto}}
+@media (max-width:699px) and (orientation:landscape){.dbgfl{height:calc(100vh - 16px)}}
+.dbgfl{padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
+body.dbgon #toast{z-index:3100}
+body.dbgflon .dbgfab,body.dbgon .dbgfab{display:none}
 #toast{position:fixed;left:50%;top:calc(66px + var(--top));transform:translateX(-50%);z-index:100;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;width:92%}
 .toast{background:#2b2f44;color:#fff;border-radius:13px;padding:10px 14px;font-size:14px;box-shadow:0 8px 30px #000a;max-width:100%;animation:dn .2s}
 .toast.e{background:#4a1f28}
@@ -13561,6 +14331,82 @@ html[data-pc].pcfs .vc .sk{left:28px;right:28px}
 
 <script>
 'use strict';
+/* ───────── Дебаг-консоль: ядро (перехоплення console, формат, виконання) ───────── */
+const DBG = {ents: [], seq: 0, last: 0, boot: '', rem: null, rents: [], rlast: 0, rboot: '', rjs: null, rup: 0, rname: '', flt: 'all', hist: [], pend: [], miss: 0, views: [], busy: 0, t: null, tab: false, fl: false, pyok: true, stat: 'ok', runs: 0};
+try { DBG.hist = JSON.parse(localStorage.getItem('dbghist') || '[]'); } catch (e) {}
+function dbgFmt(v, d) {
+  d = d || 0;
+  try {
+    if (v === undefined) return 'undefined';
+    if (v === null) return 'null';
+    if (typeof v === 'string') return d ? JSON.stringify(v) : v;
+    if (typeof v === 'function') return String(v).slice(0, 300);
+    if (v instanceof Error) return (v.stack || (v.name + ': ' + v.message)).slice(0, 1500);
+    if (typeof Node !== 'undefined' && v instanceof Node) return v.nodeType === 1 ? '<' + v.tagName.toLowerCase() + (v.id ? '#' + v.id : '') + (v.className && typeof v.className === 'string' ? '.' + v.className.trim().split(/\s+/).join('.') : '') + '>' : String(v);
+    if (typeof v !== 'object') return String(v);
+    const seen = new WeakSet();
+    const s = JSON.stringify(v, (k, x) => {
+      if (typeof x === 'function') return '[fn]';
+      if (x instanceof Map) return {__Map: [...x.entries()]};
+      if (x instanceof Set) return {__Set: [...x.values()]};
+      if (typeof Node !== 'undefined' && x instanceof Node) return '[' + (x.tagName || 'node') + ']';
+      if (x && typeof x === 'object') { if (seen.has(x)) return '[circular]'; seen.add(x); }
+      return x;
+    }, 1);
+    return s.length > 4000 ? s.slice(0, 4000) + '…' : s;
+  } catch (e) { try { return String(v); } catch (e2) { return '[?]'; } }
+}
+function dbgAdd(lv, m, s) {
+  const e = {n: ++DBG.seq, t: Date.now() / 1000, lv, s: s || 'js', m: String(m).slice(0, 4000)};
+  DBG.ents.push(e); if (DBG.ents.length > 1200) DBG.ents.splice(0, 200);
+  DBG.pend.push({lv: e.lv, m: e.m}); if (DBG.pend.length > 300) DBG.pend.splice(0, 100);
+  try { if (!DBG.rem && typeof dbgPaint === 'function') dbgPaint(e); } catch (er) {}
+  return e;
+}
+['log', 'info', 'warn', 'error', 'debug'].forEach(k => {
+  const o = console[k] && console[k].bind(console); if (!o) return;
+  console[k] = (...a) => { try { dbgAdd(k === 'error' ? 'err' : k === 'warn' ? 'warn' : 'log', a.map(x => dbgFmt(x)).join(' ')); } catch (e) {} o(...a); };
+});
+window.addEventListener('error', e => { try { dbgAdd('err', (e.message || 'error') + (e.filename ? '  @' + String(e.filename).split('/').pop() + ':' + e.lineno + ':' + e.colno : '')); } catch (er) {} });
+window.addEventListener('unhandledrejection', e => { try { dbgAdd('err', 'Promise: ' + dbgFmt(e.reason)); } catch (er) {} });
+async function dbgEval(code) {
+  let r;
+  try { r = (0, eval)(code); } catch (e) {
+    if (!(e instanceof SyntaxError)) throw e;
+    try { r = await (0, eval)('(async()=>(' + code + '\n))()'); } catch (e2) {
+      if (!(e2 instanceof SyntaxError)) throw e2;
+      r = await (0, eval)('(async()=>{' + code + '\n})()');
+    }
+  }
+  if (r && typeof r.then === 'function') r = await r;
+  return r;
+}
+function dbgState(p) {
+  let v = S; const path = String(p || '').trim();
+  if (path) for (const k of path.split('.')) { if (v == null) break; v = v[k]; }
+  if (!path) return Object.keys(S).join(', ');
+  return v;
+}
+function dbgRoute() { return {hash: location.hash, route: typeof route === 'function' ? route() : null, cur: !!(window.S && S.cur), sheet: !!(window.S && S.sheet), w: innerWidth, h: innerHeight, ios: typeof IOS_APP !== 'undefined' && IOS_APP, pc: typeof PC_APP !== 'undefined' && PC_APP, hidden: document.hidden, ua: navigator.userAgent}; }
+const DBG_HELP = [['help', 'цей список'], ['clear', 'очистити журнал'], ['info', 'версія, порт, пам\'ять, потоки (Python)'], ['peers / sync', 'пристрої й синхронізація'], ['settings [ключ]', 'налаштування'], ['set <ключ> <json>', 'змінити налаштування'], ['lib [N]', 'записи бібліотеки'], ['threads / locks / gc', 'діагностика Python'], ['stacks', 'стек кожного потоку Python (де завис)'], ['req [N] / slow / inflight', 'останні запити API · повільні (≥1с) · у роботі'], ['http <url>', 'чи доступний сайт з пристрою'], ['files', 'файли в папці програми'],
+  ['heal', 'скинути «мертві» дотики та стан сторінки'], ['reload-ui', 'перезавантажити сторінку'], ['restart-server', 'перезапустити сервер Python'],
+  ['snap', 'зведення стану сторінки'], ['env', 'пристрій, екран, режим'], ['touch [live]', 'чи доходять дотики; live — кожен дотик у журнал'], ['at [x y]', 'що під пальцем/курсором (стек елементів)'], ['layers', 'великі шари, що перекривають екран'], ['q <селектор>', 'знайти елементи'], ['net [N]', 'запити сторінки (статус, час, зависли)'], ['perf', 'пам\'ять, довгі задачі'], ['storage [ключ]', 'localStorage'], ['watch <вираз> / unwatch', 'стежити за значенням'], ['api <шлях> [json]', 'POST до сервера пристрою'],
+  ['state [шлях]', 'дані S, напр. state set.dbg'], ['route', 'поточний екран'], ['py <код>', 'виконати Python'], ['js <код>', 'виконати JavaScript (або просто введіть код)'],
+  ['patch list', 'тестові патчі коду'], ['patch add <ім\'я> <js|py> [нотатка]', '…і код з нового рядка; відкат: рядок #--undo-- і код відкату. У коді: undo(fn), wrap(obj,"метод",(orig,...a)=>…)  (Python: patch_undo, patch_wrap)'], ['patch try|on|off|toggle|show|rm <ім\'я>', 'try — до перезапуску, on — зберегти й вмикати щоразу'], ['patch alloff', 'вимкнути всі (також безпечний режим при збої запуску)']];
+const DBG_CMDS = ['help', 'clear', 'info', 'peers', 'sync', 'settings', 'set', 'lib', 'threads', 'locks', 'gc', 'stacks', 'req', 'slow', 'inflight', 'http', 'files', 'patch', 'heal', 'reload-ui', 'restart-server'];
+const DBG_JS_TOOLS = ['snap', 'env', 'touch', 'at', 'layers', 'q', 'net', 'perf', 'storage', 'watch', 'unwatch', 'api'];
+function dbgParse(t) {
+  const m = t.trim().match(/^(\S+)\s*([\s\S]*)$/); if (!m) return null;
+  const w = m[1].toLowerCase();
+  if (w === 'py') return {mode: 'py', code: m[2]};
+  if (w === 'js') return {mode: 'js', code: m[2]};
+  if (w === 'state') return {mode: 'js', code: 'dbgState(' + JSON.stringify(m[2].trim()) + ')'};
+  if (w === 'route') return {mode: 'js', code: 'dbgRoute()'};
+  if (DBG_JS_TOOLS.includes(w) && !/^[(.=\[`]/.test(m[2])) return {mode: 'js', code: 'dbgTool(' + JSON.stringify(w) + ',' + JSON.stringify(m[2]) + ')', w};
+  if (DBG_CMDS.includes(w)) return {mode: 'cmd', code: t.trim(), w};
+  return {mode: 'js', code: t.trim()};
+}
+
 const $ = (s, el = document) => el.querySelector(s);
 /* Анімація натиску трохи стискає блок: край, по якому клікнули, опиняється поза ним — браузер віддає клік батьку, і дія не спрацьовує.
    Якщо натиснули всередині елемента (за його розміром ДО стискання), а клік прийшов предку — повторюємо клік на самому елементі. */
@@ -14679,6 +15525,8 @@ function settingsHTML() {
       <label class="row sub"><input type="checkbox" data-set="wv_reload" ${S.set.wv_reload ? 'checked' : ''}><div class="tx"><b>Очищати WebView перезавантаженням</b><span class="d">Після кількох переглянутих серій чи відкритих аніме сторінка перезавантажується, щоб звільнити пам'ять. Помітно (бібліотека на мить оновлюється), тому вимкнено.</span></div></label>
       <label class="row sub"><input type="checkbox" data-set="show_scrollbar" ${S.set.show_scrollbar ? 'checked' : ''}><div class="tx"><b>Смуга прокрутки</b><span class="d">Повертає білу смугу праворуч, що показує, наскільки прокручено сторінку. Вимкнено — смуги не видно ніде (на iPhone змінюється після перезапуску).</span></div></label>
       <label class="row sub"><input type="checkbox" data-set="old_cards" ${S.set.old_cards ? 'checked' : ''}><div class="tx"><b>Старий блоковий стиль</b><span class="d">Повертає у вкладці аніме другий варіант відображення серій (картки). Вимкнено — доступні лише список і блоки як у пульті.</span></div></label>
+      <label class="row sub"><input type="checkbox" data-set="dbg" ${S.set.dbg ? 'checked' : ''}><div class="tx"><b>Дебаг-меню</b><span class="d">Консоль, журнал і командний рядок для діагностики. ${PC_APP ? 'Відкривається клавішами Ctrl+Shift+D.' : 'Плаваюча кнопка вмикається нижче.'} Додає перемикач «Віддалений дебаг» у вкладці «Пристрої».</span></div></label>
+      ${S.set.dbg ? `${IOS_APP ? `<button class="row sub btnrow" data-act="dbgfabtog">${ico('bug')}<div class="tx"><b>${S.set.dbg_fab ? 'Сховати плаваючу кнопку' : 'Показати плаваючу кнопку'}</b><span class="d">Кнопка дебагу поверх застосунку; її можна перетягувати.</span></div></button>` : ''}<button class="row sub btnrow" data-act="dbgopen">${ico('bug')}<div class="tx"><b>Відкрити дебаг</b><span class="d">${PC_APP ? 'Те саме — Ctrl+Shift+D (повторне натискання закриває).' : 'Відкриває консоль на весь екран.'}</span></div></button><button class="row sub btnrow" data-act="dbgwinopen">${ico('win')}<div class="tx"><b>Плаваюче вікно</b><span class="d">${IOS_APP && innerWidth < 700 ? 'Невелика панель поверх застосунку.' : 'Окреме вікно поверх програми: його можна перетягувати й змінювати розмір, програма під ним працює.'}</span></div></button>` : ''}
       ${IOS_APP ? `<label class="row sub"><input type="checkbox" data-set="plain_wv" ${S.set.plain_wv ? 'checked' : ''}><div class="tx"><b>Штатний WebView</b><span class="d">Замість власної оболонки — стандартний WebView Toga, без фонових циклів. Діє після перезапуску застосунку.</span></div></label>` : ''}
     </div></div>
   </div>`;
@@ -15801,7 +16649,7 @@ let bkShared = '', bkAsked = '', bkApplied = '', S_bkMode = 'lib';
 async function applyImported() {  // після відновлення одразу показуємо нову бібліотеку й налаштування (без перезапуску програми)
   try {
     const j = await api('/api/settings');
-    S.set = j; syncAuto(); plApply();
+    S.set = j; syncAuto(); plApply(); try { dbgApply(); } catch (e) {}
     const c = j.client || {};  // уподобання, що живуть лише в браузері (вкладка бібліотеки, вигляд серій, сайт новинок, гучність)
     try {
       if (c.libTab) S.libTab = c.libTab;
@@ -16038,6 +16886,7 @@ function ceditHTML(s) {
     <div class="seg">${[['auto', 'Авто' + (seasonAuto(it) ? ' · ' + seasonAuto(it) : '')], ['own', 'Свій'], ['none', 'Без']].map(([m, tt]) => `<button data-act="cesn" data-m="${m}" class="${s.sn.m === m ? 'on' : ''}">${tt}</button>`).join('')}</div>
     ${s.sn.m === 'own' ? `<div class="cenum"><button data-act="cenum" data-d="-1">−</button><input class="in" id="cenum" type="number" min="1" max="30" inputmode="numeric" value="${s.sn.n}"><button data-act="cenum" data-d="1">+</button></div>` : ''}
     <div class="cesw"><div class="tx">Показувати «Сезон N» на картках бібліотеки</div><label class="sw"><input type="checkbox" data-lv="seasonOnly" ${S.view.seasonOnly ? 'checked' : ''}></label></div>
+    <div class="cesw"><div class="tx">Не переносити в «Переглянуті» автоматично<small style="display:block;opacity:.6;font-size:12px;margin-top:2px">Для довгих аніме з перервами між серіями</small></div><label class="sw"><input type="checkbox" id="cenoarc" ${it.no_arc ? 'checked' : ''}></label></div>
     <div class="row2" style="margin-top:16px"><button class="btn" data-act="dlg-no" style="flex:1">Скасувати</button><button class="btn pri" data-act="cesave" style="flex:1">Зберегти</button></div>`;
 }
 function ceLive() {  // миттєве оновлення підписів на картках-прикладах без перемальовування шторки
@@ -16825,12 +17674,13 @@ const A = {
   async cesave() {
     const s = S.sheet; if (!s || s.kind !== 'cedit') return;
     const it = item(s.id); if (!it) return closeSheet();
-    const name = (($('#cename') || {}).value ?? s.name).trim(), id = s.id;
+    const name = (($('#cename') || {}).value ?? s.name).trim(), id = s.id, noarc = !!($('#cenoarc') || {}).checked;
     closeSheet();
     try {
       if (name !== (it.alias || '')) { const r = await api('/api/rename', {id, name}); it.alias = r.alias || ''; }
       const sv = s.sn.m === 'none' ? 'none' : s.sn.m === 'own' ? Math.max(1, Number(s.sn.n) || 1) : null;
       if ((sv === null ? undefined : sv === 'none' ? 0 : sv) !== (it.season === null ? undefined : it.season)) await api('/api/season', {id, value: sv});
+      if (noarc !== !!it.no_arc) { await api('/api/noarc', {id, value: noarc}); it.no_arc = noarc; arcCheck(it); }
       const had = it.cover;
       for (const k of s.del) await api('/api/cover', {id, del: k});
       for (const x of s.slots) if (x.dirty) { const r = await api('/api/cover', {id, slot: x.k || 'new', fit: x.fitUrl, orig: x.orig || undefined, p: x.p}); x.k = r.k; }
@@ -16937,9 +17787,9 @@ S.arcPend = new Set((() => { try { return JSON.parse(localStorage.getItem('arcPe
 function arcSave() { try { localStorage.setItem('arcPend', JSON.stringify([...S.arcPend])); } catch (e) {} }
 function arcFinal(it) {  // упевнені, що серій більше не буде: сайт каже «вийшло повністю», немає таймера й вийшли всі заплановані серії
   const m = it.meta || {};
-  return m.fin === true && !m.next && (!m.eps_total || it.episodes.length >= m.eps_total);
+  return (m.fin === true || ((it.quiet || 0) >= 14 && it.episodes.length < 60)) && !m.next && (!m.eps_total || it.episodes.length >= m.eps_total);  // сайт не завжди каже «вийшло повністю» — тоді 2 тижні без нових серій; якщо серія таки вийде, аніме саме повернеться в бібліотеку
 }
-function arcDone(it) { return !!(it && !it.temp && !it.archived && S.set.auto_arc !== false && it.episodes && it.episodes.length && it.episodes.every(e => e.watched) && arcFinal(it)); }
+function arcDone(it) { return !!(it && !it.temp && !it.no_arc && !it.archived && S.set.auto_arc !== false && it.episodes && it.episodes.length && it.episodes.every(e => e.watched) && arcFinal(it)); }
 function arcCheck(it) {
   if (!it) return;
   if (arcDone(it)) S.arcPend.add(it.id); else S.arcPend.delete(it.id);
@@ -17360,6 +18210,11 @@ document.addEventListener('change', ev => {
     if (D.more && nwVisible(D).length < 12 && ev.target.dataset.nf !== 'sort') nwLoad(true);
     return;
   }
+  if (ev.target.id === 'dbgsw') {
+    const v = ev.target.checked; ev.target.blur();
+    api('/api/settings', {dbg_remote: v}).then(() => { if (S.set) S.set.dbg_remote = v; return syncFetch(); }).catch(e => toast(e.message, true));
+    return;
+  }
   if (ev.target.id === 'rcsw') {
     const v = ev.target.checked; ev.target.blur();
     api('/api/settings', {rc: v}).then(() => { if (S.set) S.set.rc = v; return syncFetch(); }).catch(e => toast(e.message, true));
@@ -17429,6 +18284,7 @@ document.addEventListener('change', ev => {
     setOpt(ev.target.dataset.set, ev.target.checked);
     if (ev.target.dataset.set === 'auto_check') { const sb = $('#acsub'); if (sb) sb.textContent = acSub(); setTimeout(pollAC, 600); }
     if (ev.target.dataset.set === 'blur_thumbs') document.querySelectorAll('.ec .th img, .rme .thi').forEach(i => i.classList.toggle('bl', ev.target.checked));
+    if (ev.target.dataset.set === 'dbg') { dbgApply(); if (!ev.target.checked) S.set.dbg_fab = false; setTimeout(() => { if (route().name === 'settings') render(); }, 0); }
     if (ev.target.dataset.set === 'auto_next') { const c = $('#pauto'); if (c) c.checked = ev.target.checked; }
     if (ev.target.dataset.set === 'ios_player') applyPlayerMode();
     if (ev.target.dataset.set === 'pc_cursor') {
@@ -18325,6 +19181,9 @@ function resumeHeal(why) {
     const W = innerWidth, H = innerHeight, pts = [[W / 2, H / 2], [W / 2, H * 0.25], [W / 2, H * 0.75], [W * 0.15, H * 0.5], [W * 0.85, H * 0.5]];
     pts.forEach(([x, y]) => {
       const el = document.elementFromPoint(x, y); if (!el || el === document.body || el === document.documentElement) return;
+      const pl_ = document.getElementById('player');
+      if (pl_ && el.closest('#player') && pl_.classList.contains('hide')) { pl_.style.pointerEvents = 'none'; return; }  // прихований плеєр не має ловити тачі
+      if (el.closest('#layer') && !S.sheet && !document.querySelector('#oppage,#pairlay')) { const ly = document.getElementById('layer'); if (ly) ly.innerHTML = ''; return; }
       if (el.closest('#root, #tabs, #hdr, #hdrtog, #player, #sheet, .sheet, .back-d, #layer, #toast, #pr, #bswl, #rcbar, #oppage, #pairlay, header, nav')) return;
       const cs = getComputedStyle(el);
       if (cs.position === 'fixed' || cs.position === 'absolute') { el.style.pointerEvents = 'none'; }
@@ -18336,6 +19195,7 @@ function resumeHeal(why) {
     b.style.transform = 'translateZ(0)'; void b.offsetHeight;
     requestAnimationFrame(() => { b.style.transform = ''; try { scrollTo(0, y + 1); scrollTo(0, y); } catch (e) {} });
   } catch (e) {}
+  try { if (typeof FXBUSY !== 'undefined' && FXBUSY && typeof fxClear === 'function') fxClear(); FXSWALLOW = 0; S.arcBusy = false; document.body.classList.remove('fxsk', 'shk'); } catch (e) {}
   try { ghostFix(); } catch (e) {}
   try { if (S.cur) wakeHeal(); else uiStuck(); } catch (e) {}
 }
@@ -18640,6 +19500,7 @@ function devBody() {
       ['sy_sites', 'Сайти й озвучка', y.sync_sites, 'Порядок сайтів, улюблені озвучки'],
       ['sy_covers', 'Власні обкладинки', y.sync_covers, 'Свої картинки карток аніме разом із підгонкою'],
       ['sy_device', 'Системні', y.sync_device, 'Робота у фоні, острів, мобільний інтернет, жести, курсор. Передаються, щоб відновитись на іншому пристрої']]);
+    if (S.set && S.set.dbg) h += dvxHTML('dbg', 'bug', 'Віддалений дебаг', 'Дозволяє іншим вашим пристроям бачити консоль цього й виконувати команди — навіть коли інтерфейс завис.', 'dbgsw', y.dbg_remote, []);
     h += dvxHTML('rc', 'cast', 'Пульт', 'Керуйте серією, що грає на іншому пристрої, прямо з цього.', 'rcsw', y.rc_on, [
       ['rc_in', 'Дозволити керувати цим пристроєм', y.rc_in, 'Інший пристрій зможе ставити паузу, перемотувати й міняти серію тут'],
       ['rc_out', 'Керувати іншими з цього пристрою', y.rc_out, 'Показувати пульт, коли на іншому пристрої грає серія']]);
@@ -18658,6 +19519,7 @@ function dmenuHTML(s) {
     ${p.online ? `<button data-act="dpx" class="${s.px ? 'xo' : ''}">${ico('download')} Передати налаштування <span class="chv">${ico('chev')}</span></button>
     <div class="px ${s.px ? 'o' : ''}">${[['all', 'Усе'], ['view', 'Вигляд'], ['player', 'Плеєр'], ['library', 'Бібліотека'], ['auto', 'Автоперевірка'], ['sites', 'Сайти й озвучка'], ['device', 'Системні']].map(([m, t]) => `<button data-act="dpush" data-id="${esc(p.id)}" data-sc="${m}">${t}</button>`).join('')}</div>` : ''}
     <div class="xf"><span class="xl">Перекидання на цей пристрій</span><div class="seg sm">${[['std', 'Звичайне'], ['only', 'Єдиний'], ['never', 'Ніколи']].map(([m, t]) => `<button data-act="dxfer" data-id="${esc(p.id)}" data-x="${m}" class="${(p.xfer || 'std') === m ? 'on' : ''}">${t}</button>`).join('')}</div></div>
+    ${p.online && p.dbgin && S.set && S.set.dbg ? `<button data-act="ddebug" data-id="${esc(p.id)}">${ico('bug')} Віддалений дебаг</button>` : ''}
     ${p.online && S.sync && S.sync.rc_out_on && p.rcin !== false ? `<button data-act="dremote" data-id="${esc(p.id)}">${ico('cast')} Відкрити пульт</button>` : ''}
     <button data-act="drename" data-id="${esc(p.id)}">${ico('edit')} Змінити назву</button>
     <button class="dng" data-act="dunpair" data-id="${esc(p.id)}">${ico('trash')} Відʼєднати</button></div>`;
@@ -19959,7 +20821,7 @@ function diagSend(ev) {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { pollAC(true); flushPos(); if (!S.cur) loadLib('vis').catch(() => {}); } });
 flushPos();
 api('/api/settings').then(j => {
-  S.set = j; syncAuto(); plApply();
+  S.set = j; syncAuto(); plApply(); try { dbgApply(); } catch (e) {}
   if (j.view && Object.keys(j.view).length) { S.view = {...VIEW_DEF, ...j.view}; try { localStorage.setItem('libview', JSON.stringify(S.view)); } catch (e) {} if (['home', 'group'].includes(route().name)) render(); }
   else if (S.view && JSON.stringify(S.view) !== JSON.stringify(VIEW_DEF)) api('/api/settings', {view: S.view}).catch(() => {});  // лише змінений вигляд (дефолт не перебиває чужий)
 }).catch(() => {}).then(() => { S.setReady = true; });
@@ -19983,6 +20845,401 @@ try {
     }
   }
 } catch (e) {}
+/* ───────── Дебаг-консоль: вкладка, плаваюче вікно/панель, кнопка, віддалений дебаг, інструменти, патчі ───────── */
+Object.assign(ICONS, {
+  bug: '<path d="m8 2 1.9 1.9M16 2l-1.9 1.9"/><path d="M9 7V6a3 3 0 0 1 6 0v1"/><rect x="6" y="7" width="12" height="14" rx="6"/><path d="M12 11v10M3 13h3M18 13h3M4 7.5l2.5 2M20 7.5l-2.5 2M4 19.5l2.5-2M20 19.5l-2.5-2"/>',
+  send: '<path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+  chevl: '<path d="m15 18-6-6 6-6"/>',
+  win: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18"/>',
+});
+const DBG_FLT = {all: () => true, js: e => e.s === 'js', py: e => e.s === 'py', err: e => e.lv === 'err' || e.lv === 'warn'};
+const DBGX = {net: [], pend: new Map(), nid: 0, touch: [], tc: {}, live: false, lt: [], hbMax: 0, watch: new Map(), undos: {}, undoCode: {}, booted: false};
+const DBG_QK = ['snap', 'touch', 'layers', 'net', 'stacks', 'req', 'slow', 'locks', 'patch list', 'heal', 'reload-ui', 'info', 'help', 'clear'];
+function dbgOn() { try { return !!(S && S.set && S.set.dbg); } catch (e) { return false; } }
+const dbgWide = () => innerWidth >= 700;
+function dbgSel(e) {
+  if (!e || e.nodeType !== 1) return String(e);
+  let s = e.tagName.toLowerCase(); if (e.id) s += '#' + e.id;
+  const c = typeof e.className === 'string' ? e.className.trim().split(/\s+/).filter(Boolean).slice(0, 3).join('.') : '';
+  if (c) s += '.' + c;
+  const a = e.getAttribute && e.getAttribute('data-act'); if (a) s += '[act=' + a + ']';
+  return s;
+}
+/* ── інструменти діагностики (виконуються на сторінці) ── */
+const DBGT = {
+  env() { const cs = getComputedStyle(document.documentElement), sa = n => cs.getPropertyValue('--sa-' + n) || '';
+    return ['UA: ' + navigator.userAgent, 'екран ' + innerWidth + '×' + innerHeight + ' @' + devicePixelRatio + 'x · screen ' + screen.width + '×' + screen.height, 'iOS_APP=' + IOS_APP + ' PC_APP=' + PC_APP + ' · широкий=' + dbgWide() + ' · touch=' + navigator.maxTouchPoints + ' · coarse=' + matchMedia('(pointer:coarse)').matches,
+      'visibility=' + document.visibilityState + ' · online=' + navigator.onLine + ' · standalone=' + !!navigator.standalone, 'html: ' + [...document.documentElement.attributes].map(a => a.name + '=' + a.value).join(' ').slice(0, 200),
+      'пам\'ять JS: ' + (performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) + ' МБ' : 'н/д') + ' · DOM-вузлів ' + document.querySelectorAll('*').length].join('\n'); },
+  snap() { const r = dbgRoute(), age = DBGX.touch.length ? ((Date.now() - DBGX.touch[DBGX.touch.length - 1].t) / 1000).toFixed(0) + ' с тому' : 'подій не було';
+    const peers = (S.sync && S.sync.peers || []).map(p => p.name + (p.online ? '●' : '○')).join(' ');
+    return ['екран: ' + JSON.stringify(r.route) + ' · hash ' + r.hash, 'вікно ' + r.w + '×' + r.h + ' · hidden=' + r.hidden + ' · ios=' + r.ios + ' pc=' + r.pc,
+      'відкрито: sheet=' + r.sheet + ' · cur=' + r.cur + ' · плеєр=' + !!(document.querySelector('#player:not(.hide)')),
+      'останній дотик/клік: ' + age + ' · запитів у роботі ' + [...DBGX.pend.values()].filter(p => !/dbg/.test(p.u)).length + ' · довгих задач ' + DBGX.lt.length + ' (макс ' + Math.max(0, ...DBGX.lt.map(x => x.d)) + ' мс) · макс.пауза таймерів ' + Math.round(DBGX.hbMax) + ' мс',
+      'DOM ' + document.querySelectorAll('*').length + ' вузлів · пристрої: ' + (peers || 'нема'), 'шари поверх екрана: ' + DBGT.layers().split('\n').length + ' (докладно: layers)'].join('\n'); },
+  net(a) { const n = +a || 15, hide = x => /api\/dbg|sync_dbg/.test(x.u);
+    const rows = DBGX.net.filter(x => !hide(x)).slice(-n).map(x => new Date(x.t).toTimeString().slice(0, 8) + ' ' + String(x.s).padEnd(8) + String(x.ms).padStart(6) + 'мс ' + x.m + ' ' + x.u);
+    const pend = [...DBGX.pend.values()].filter(x => !hide(x)).map(p => '⏳ ' + Math.round(performance.now() - p.t) + 'мс ' + p.m + ' ' + p.u);
+    return rows.concat(pend).join('\n') || 'запитів ще не було (журнал запитів збирається, поки дебаг увімкнений)'; },
+  at(a) { const m = a.match(/(-?\d+)\s+(-?\d+)/), x = m ? +m[1] : innerWidth / 2, y = m ? +m[2] : innerHeight / 2;
+    return 'точка ' + Math.round(x) + ',' + Math.round(y) + ' (зверху вниз)\n' + document.elementsFromPoint(x, y).slice(0, 9).map((e, i) => { const cs = getComputedStyle(e); return (i ? '  ' : '▶ ') + dbgSel(e) + '  pe=' + cs.pointerEvents + ' z=' + cs.zIndex + ' ' + cs.position + ' op=' + cs.opacity; }).join('\n'); },
+  layers() { const W = innerWidth, H = innerHeight, out = [];
+    document.querySelectorAll('body *').forEach(e => { const cs = getComputedStyle(e); if (cs.position !== 'fixed' && cs.position !== 'absolute') return; if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity < 0.01) return;
+      const r = e.getBoundingClientRect(); if (r.width * r.height < W * H * 0.3) return; out.push(dbgSel(e) + '  ' + Math.round(r.width) + '×' + Math.round(r.height) + ' z=' + cs.zIndex + ' pe=' + cs.pointerEvents + (cs.pointerEvents !== 'none' ? '  ← перехоплює дотики' : '')); });
+    return out.join('\n') || 'великих шарів поверх екрана немає'; },
+  q(a) { const els = [...document.querySelectorAll(a || '*')]; return els.length + ' шт.\n' + els.slice(0, 8).map(e => { const r = e.getBoundingClientRect(); return dbgSel(e) + '  ' + Math.round(r.x) + ',' + Math.round(r.y) + ' ' + Math.round(r.width) + '×' + Math.round(r.height); }).join('\n'); },
+  storage(a) { if (a.trim()) return String(localStorage.getItem(a.trim())).slice(0, 2000);
+    return Object.keys(localStorage).map(k => k + '  ' + (localStorage.getItem(k) || '').length + ' б').join('\n') || 'порожньо'; },
+  perf() { const m = performance.memory; return ['JS-пам\'ять: ' + (m ? Math.round(m.usedJSHeapSize / 1048576) + ' / ' + Math.round(m.jsHeapSizeLimit / 1048576) + ' МБ' : 'н/д (Safari не дає)'), 'DOM: ' + document.querySelectorAll('*').length + ' вузлів · зображень ' + document.images.length,
+    'довгі задачі (>300мс): ' + DBGX.lt.length + (DBGX.lt.length ? ' · останні: ' + DBGX.lt.slice(-5).map(x => x.d + 'мс').join(', ') : '') + ' · макс. пауза таймерів ' + Math.round(DBGX.hbMax) + ' мс',
+    'запитів у журналі ' + DBGX.net.length + ' · повільні (>2с): ' + DBGX.net.filter(x => x.ms > 2000 && !/dbg/.test(x.u)).length].join('\n'); },
+  touch(a) { a = a.trim(); if (a === 'live') { DBGX.live = !DBGX.live; return 'жива трансляція дотиків: ' + (DBGX.live ? 'УВІМК (кожен дотик → журнал)' : 'вимк'); }
+    const last = DBGX.touch[DBGX.touch.length - 1], age = last ? ((Date.now() - last.t) / 1000).toFixed(1) + ' с тому' : '—';
+    return 'лічильники: ' + (Object.entries(DBGX.tc).map(([k, v]) => k + '=' + v).join(' ') || 'подій не було') + '\nостання подія: ' + age + '\n' + DBGX.touch.slice(-10).map(x => new Date(x.t).toTimeString().slice(0, 8) + ' ' + x.type + ' ' + x.sel + ' (' + x.x + ',' + x.y + ')').join('\n')
+      + '\n→ тапаєте, а подій немає — дотики «мертві» на рівні iOS (команда heal). Події є, а екран мовчить — дивіться at та layers.'; },
+  watch(a) { a = a.trim(); if (!a) return [...DBGX.watch.keys()].join('\n') || 'watch <вираз> — стежити за значенням (зміни летять у журнал)'; DBGX.watch.set(a, {v: undefined}); return 'стежу за: ' + a; },
+  unwatch() { DBGX.watch.clear(); return 'спостереження скасовано'; },
+  async api(a) { const m = a.trim().match(/^(\S+)\s*([\s\S]*)$/); if (!m) return 'api <шлях> [json] — POST-запит до сервера цього пристрою'; const t = performance.now(), r = await dbgRaw(m[1], m[2] ? JSON.parse(m[2]) : {}, 15000);
+    return Math.round(performance.now() - t) + ' мс\n' + JSON.stringify(r, null, 1).slice(0, 3000); },
+};
+function dbgTool(w, a) { return DBGT[w](a || ''); }
+(function () {  // збір телеметрії (дешево; пишеться лише при ввімкненому дебагу)
+  const of = window.fetch;
+  if (of) window.fetch = function (u, o) {
+    if (!dbgOn()) return of.apply(this, arguments);
+    const url = typeof u === 'string' ? u : ((u && u.url) || ''), id = ++DBGX.nid, t = performance.now(), m = (o && o.method) || 'GET';
+    DBGX.pend.set(id, {u: url, t, m});
+    const fin = s => { DBGX.pend.delete(id); DBGX.net.push({t: Date.now(), u: url, m, s, ms: Math.round(performance.now() - t)}); if (DBGX.net.length > 150) DBGX.net.shift(); };
+    return of.apply(this, arguments).then(r => { fin(r.status); return r; }, e => { fin('ERR ' + e.name); throw e; });
+  };
+  ['pointerdown', 'pointerup', 'touchstart', 'touchcancel', 'click'].forEach(tp => window.addEventListener(tp, ev => {
+    DBGX.tc[tp] = (DBGX.tc[tp] || 0) + 1;
+    if (!dbgOn()) return;
+    const p = (ev.touches && ev.touches[0]) || ev, x = {t: Date.now(), type: tp, sel: dbgSel(ev.target), x: Math.round(p.clientX || 0), y: Math.round(p.clientY || 0)};
+    DBGX.touch.push(x); if (DBGX.touch.length > 40) DBGX.touch.shift();
+    if (DBGX.live && !(ev.target && ev.target.closest && ev.target.closest('#dbgpg,#dbgfl,#dbgfab'))) dbgAdd('log', 'touch ' + tp + ' ' + x.sel + ' (' + x.x + ',' + x.y + ')', 'js');
+  }, {capture: true, passive: true}));
+  let hb = Date.now();
+  setInterval(() => { const n = Date.now(), d = n - hb - 1000; hb = n; if (d > 2500) { DBGX.hbMax = Math.max(DBGX.hbMax, d); if (dbgOn()) dbgAdd('warn', 'JS-таймери не виконувались ' + (d / 1000).toFixed(1) + ' с (сторінка була у фоні або головний потік був заблокований)', 'js'); } }, 1000);
+  try { new PerformanceObserver(l => l.getEntries().forEach(e => { if (e.duration >= 300) { DBGX.lt.push({d: Math.round(e.duration)}); if (DBGX.lt.length > 50) DBGX.lt.shift(); if (dbgOn()) dbgAdd('warn', 'довга задача в JS: ' + Math.round(e.duration) + ' мс', 'js'); } })).observe({entryTypes: ['longtask']}); } catch (e) {}
+  setInterval(() => { if (!dbgOn() || !DBGX.watch.size) return; DBGX.watch.forEach((w, k) => { let v; try { v = dbgFmt((0, eval)(k)); } catch (e) { v = 'ERR ' + e.message; } if (v !== w.v) { dbgAdd('log', 'watch ' + k + ': ' + (w.v === undefined ? '' : w.v + ' → ') + v, 'js'); w.v = v; } }); }, 1000);
+})();
+/* ── тестові патчі (JS): код виконується з undo() та wrap(); вмикаються/вимикаються командою patch ── */
+async function dbgPatchRun(name, code, undoCode) {
+  dbgPatchOff(name, true);
+  const us = DBGX.undos[name] = [];
+  const undo = f => us.push(f);
+  const wrap = (o, k, f) => { const orig = o[k]; o[k] = function (...a) { return f.call(this, orig.bind(this), ...a); }; us.push(() => { o[k] = orig; }); return orig; };
+  DBGX.undoCode[name] = undoCode || '';
+  const AF = Object.getPrototypeOf(async function () {}).constructor;
+  try { const r = await new AF('undo', 'wrap', code)(undo, wrap); return 'JS-патч «' + name + '» застосовано' + (r !== undefined ? ' → ' + dbgFmt(r) : ''); }
+  catch (e) { dbgPatchOff(name, true); throw e; }
+}
+function dbgPatchOff(name, quiet) {
+  const us = DBGX.undos[name] || [], uc = DBGX.undoCode[name]; let n = 0;
+  delete DBGX.undos[name]; delete DBGX.undoCode[name];
+  us.reverse().forEach(f => { try { f(); n++; } catch (e) { dbgAdd('err', 'відкат «' + name + '»: ' + dbgFmt(e), 'js'); } });
+  if (uc) { try { (0, eval)(uc); n++; } catch (e) { dbgAdd('err', 'undo-код «' + name + '»: ' + dbgFmt(e), 'js'); } }
+  if (quiet) return;
+  return n ? 'JS-патч «' + name + '» знято (відкотів: ' + n + ')' : 'JS-патч «' + name + '» знято, але відкату в ньому нема — повний ефект зникне після reload-ui';
+}
+async function dbgPatchBoot() {
+  try {
+    if (/nopatch/.test(location.search)) return;
+    if (localStorage.getItem('dbgpb')) { localStorage.removeItem('dbgpb'); dbgAdd('warn', 'Минулого разу сторінка впала під час застосування патчів — цей раз вони пропущені. Вимкнути: patch alloff', 'js'); return; }
+    const r = await dbgRaw('/api/dbg/patches', {}, 4000);
+    if (!r.items || !r.items.length) return;
+    try { localStorage.setItem('dbgpb', '1'); } catch (e) {}
+    for (const it of r.items) { try { dbgAdd('sys', await dbgPatchRun(it.name, it.code, it.undo), 'js'); } catch (e) { dbgAdd('err', 'JS-патч «' + it.name + '»: ' + dbgFmt(e), 'js'); } }
+    setTimeout(() => { try { localStorage.removeItem('dbgpb'); } catch (e) {} }, 4000);
+  } catch (e) {}
+}
+/* ── вигляд ── */
+function dbgViewHTML() {
+  return `<div class="dbgbn" data-r="bn"></div>
+    <div class="dbgflt">${[['all', 'Усе'], ['js', 'JS'], ['py', 'Python'], ['err', 'Помилки']].map(([m, t]) => `<button data-act="dbgflt" data-m="${m}">${t}</button>`).join('')}<i class="dbgst" data-r="st"></i></div>
+    <div class="dbgpt" data-r="pt" hidden></div>
+    <div class="dbglog" data-r="log"></div>
+    <div class="dbgqk">${DBG_QK.map(c => `<button data-act="dbgq" data-c="${c}">${c}</button>`).join('')}</div>
+    <form class="dbgin" data-r="form" autocomplete="off"><span class="pr" data-r="pr">›</span><textarea data-r="in" rows="1" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="send" placeholder="Команда або JS-код…"></textarea><button type="button" class="dbgup" data-act="dbghist" aria-label="Попередня команда">↑</button><button type="submit" class="dbgsend" aria-label="Надіслати">${ico('send')}</button></form>`;
+}
+function dbgMakeView(root, kind) {
+  const v = {root, kind, rem: null, stick: true, hi: -1};
+  root.querySelectorAll('[data-r]').forEach(e => { v[e.dataset.r] = e; });
+  v.log.addEventListener('scroll', () => { v.stick = v.log.scrollHeight - v.log.scrollTop - v.log.clientHeight < 40; }, {passive: true});
+  const fit = () => { v.in.style.height = 'auto'; v.in.style.height = Math.min(v.in.scrollHeight, 140) + 'px'; };
+  v.in.addEventListener('input', fit);
+  v.form.addEventListener('submit', ev => { ev.preventDefault(); const t = v.in.value; v.in.value = ''; fit(); v.hi = -1; dbgRun(v, t); });
+  v.in.addEventListener('keydown', ev => {
+    const coarse = matchMedia('(pointer:coarse)').matches;
+    if (ev.key === 'Enter' && !ev.shiftKey && !coarse && !ev.isComposing) { ev.preventDefault(); v.form.requestSubmit(); }
+    else if (ev.key === 'ArrowUp' && !v.in.value.includes('\n')) { ev.preventDefault(); dbgHist(v, -1); fit(); }
+    else if (ev.key === 'ArrowDown' && !v.in.value.includes('\n')) { ev.preventDefault(); dbgHist(v, 1); fit(); }
+    else if (ev.key === 'Tab') { const w = v.in.value.trim().toLowerCase(); if (w && !/\s/.test(w)) { const m = [...DBG_CMDS, 'state', 'route', 'py', 'js'].find(c => c.startsWith(w)); if (m) { ev.preventDefault(); v.in.value = m + ' '; } } }
+    else if (ev.key === 'Escape') { ev.stopPropagation(); dbgHide(v); }
+  });
+  ['keydown', 'keyup', 'keypress'].forEach(t => root.addEventListener(t, ev => { if (!(ev.ctrlKey && ev.shiftKey && ev.code === 'KeyD')) ev.stopPropagation(); }));  // гарячі клавіші плеєра/програми не чіпають поле вводу
+  DBG.views.push(v);
+  return v;
+}
+function dbgHist(v, d) {
+  if (!DBG.hist.length) return;
+  v.hi = v.hi < 0 ? (d < 0 ? DBG.hist.length - 1 : -1) : Math.max(-1, Math.min(DBG.hist.length - 1, v.hi + d));
+  v.in.value = v.hi < 0 ? '' : DBG.hist[v.hi];
+  try { v.in.setSelectionRange(v.in.value.length, v.in.value.length); } catch (e) {}
+}
+function dbgList(v) { return v.rem ? DBG.rents : DBG.ents; }
+function dbgRow(e) {
+  const d = document.createElement('div'), t = new Date(e.t * 1000), p = x => String(x).padStart(2, '0');
+  d.className = 'dl l' + e.lv + ' s' + e.s;
+  d.innerHTML = `<i class="tm">${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}</i><i class="sb">${e.s === 'js' ? 'JS' : 'PY'}</i><span class="tx"></span>`;
+  d.lastChild.textContent = (e.lv === 'in' ? '› ' : '') + e.m;
+  return d;
+}
+function dbgRepaint(v) {
+  if (!v.log) return;
+  const f = DBG_FLT[DBG.flt] || DBG_FLT.all, fr = document.createDocumentFragment();
+  dbgList(v).filter(f).slice(-400).forEach(e => fr.appendChild(dbgRow(e)));
+  v.log.innerHTML = ''; v.log.appendChild(fr);
+  v.root.querySelectorAll('.dbgflt [data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === DBG.flt));
+  v.log.scrollTop = v.log.scrollHeight; v.stick = true;
+}
+function dbgPaint(e, rem) {
+  const f = DBG_FLT[DBG.flt] || DBG_FLT.all;
+  DBG.views.forEach(v => {
+    if (!v.log || !!v.rem !== !!rem || !f(e)) return;
+    v.log.appendChild(dbgRow(e));
+    while (v.log.childNodes.length > 500) v.log.removeChild(v.log.firstChild);
+    if (v.stick) v.log.scrollTop = v.log.scrollHeight;
+  });
+}
+function dbgPatches(v) {
+  const l = (v.rem ? DBG.rpatches : DBG.patches) || [];
+  v.pt.hidden = !l.length;
+  v.pt.innerHTML = l.length ? '<span class="ptl">Патчі</span>' + l.map(([n, lang, st]) => `<button data-act="dbgpt" data-n="${esc(n)}" class="${st}" title="${lang} · торкніться, щоб ${st === 'off' ? 'увімкнути' : 'вимкнути'}">${st === 'on' ? '●' : st === 'try' ? '◐' : '○'} ${esc(n)}</button>`).join('') : '';
+}
+function dbgRAdd(lv, m, s) { const e = {n: 0, t: Date.now() / 1000, lv, s: s || 'py', m: String(m)}; DBG.rents.push(e); dbgPaint(e, true); }
+function dbgNote(v, lv, m) { if (v.rem) dbgRAdd(lv, m, 'py'); else { const e = {n: 0, t: Date.now() / 1000, lv, s: 'py', m}; DBG.ents.push(e); dbgPaint(e, false); } }
+async function dbgRaw(path, body, ms) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms || 6000);
+  try {
+    const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {}), signal: ac.signal});
+    const j = await r.json();
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  } finally { clearTimeout(t); }
+}
+async function dbgRun(v, text) {
+  text = String(text || '').trim(); if (!text) return;
+  DBG.hist = DBG.hist.filter(x => x !== text); DBG.hist.push(text); DBG.hist = DBG.hist.slice(-60);
+  try { localStorage.setItem('dbghist', JSON.stringify(DBG.hist)); } catch (e) {}
+  const P = dbgParse(text); if (!P) return;
+  v.stick = true;
+  if (P.w === 'help') { dbgNote(v, 'res', DBG_HELP.map(([a, b]) => a.padEnd(24) + b).join('\n')); return; }
+  if (v.rem) {
+    if (P.w === 'clear') { DBG.rents = []; dbgRepaint(v); }
+    try { await api('/api/sync_dbg', {peer: v.rem.id, op: 'run', mode: P.mode, code: P.code}); }
+    catch (e) { dbgRAdd('err', 'Не вдалося надіслати команду на «' + v.rem.name + '»: ' + e.message); }
+    dbgPoll(true); return;
+  }
+  if (P.w === 'clear') { DBG.ents = []; dbgRepaint(v); dbgRaw('/api/dbg/run', {mode: 'cmd', code: 'clear'}).catch(() => {}); return; }
+  if (P.w === 'reload-ui') { dbgNote(v, 'sys', 'Перезавантаження сторінки…'); setTimeout(() => location.reload(), 250); return; }
+  if (P.mode === 'js') {
+    dbgAdd('in', P.w ? text : (P.code.length > 300 ? P.code.slice(0, 300) + '…' : P.code));
+    try { dbgAdd('res', dbgFmt(await dbgEval(P.code))); } catch (e) { dbgAdd('err', dbgFmt(e)); }
+    return;
+  }
+  if (P.w === 'heal') { try { window.__resumeHeal && window.__resumeHeal(); } catch (e) {} }
+  try { await dbgRaw('/api/dbg/run', {mode: P.mode, code: P.code}, 30000); DBG.pyok = true; }
+  catch (e) { dbgNote(v, 'err', 'Python не відповів: ' + e.message + (P.mode === 'py' || P.mode === 'cmd' ? ' (сервер завис або не запущений?)' : '')); DBG.pyok = false; }
+  dbgPoll(true);
+}
+function dbgStatus() {
+  DBG.views.forEach(v => {
+    let t = '', cls = '';
+    if (v.rem) {
+      if (DBG.miss >= 2) { t = 'немає зв\'язку · повтор…'; cls = 'bad'; }
+      else if (DBG.rjs == null) { t = 'з\'єднано · JS мовчить'; cls = 'warn'; }
+      else if (DBG.rjs > 8) { t = 'інтерфейс там не відповідає (' + Math.round(DBG.rjs) + ' с)'; cls = 'warn'; }
+      else { t = 'з\'єднано · ' + Math.floor(DBG.rup / 60) + ' хв роботи'; cls = 'ok'; }
+    } else { t = DBG.pyok ? 'Python ✓' : 'Python не відповідає'; cls = DBG.pyok ? 'ok' : 'bad'; }
+    if (v.st) { v.st.textContent = t; v.st.className = 'dbgst ' + cls; }
+    if (v.sub) v.sub.textContent = v.rem ? 'Віддалений дебаг · ' + t : 'Цей пристрій · ' + t;
+  });
+}
+async function dbgPoll(force) {
+  if (!DBG.tab && !DBG.fl) return;
+  if (DBG.busy && !force && Date.now() - DBG.busy < 12000) return;
+  DBG.busy = Date.now();
+  try {
+    const rv = DBG.views.find(v => v.rem && v.root.classList.contains('on'));
+    if (rv) {
+      try {
+        const r = await api('/api/sync_dbg', {peer: rv.rem.id, op: 'pull', since: DBG.rlast, boot: DBG.rboot});
+        if (DBG.rboot && r.boot !== DBG.rboot) { DBG.rents = []; dbgRAdd('sys', 'Python на «' + rv.rem.name + '» перезапустився — журнал почато з початку'); dbgRepaint(rv); }
+        DBG.rboot = r.boot; DBG.rjs = r.js_age; DBG.rup = r.up || 0; DBG.miss = 0;
+        (r.entries || []).forEach(e => { if (e.n > DBG.rlast) { DBG.rents.push(e); dbgPaint(e, true); } });
+        DBG.rlast = r.last; if (DBG.rents.length > 1200) DBG.rents.splice(0, 200);
+        if (JSON.stringify(r.patches || []) !== JSON.stringify(DBG.rpatches || [])) { DBG.rpatches = r.patches || []; DBG.views.filter(v => v.rem).forEach(dbgPatches); }
+      } catch (e) { DBG.miss++; if (DBG.miss === 2) dbgRAdd('warn', 'Немає зв\'язку з «' + rv.rem.name + '»: ' + e.message + ' — пробую знову'); }
+    }
+    if (DBG.views.some(v => !v.rem && v.root.classList.contains('on'))) {
+      try {
+        const r = await dbgRaw('/api/dbg/log', {since: DBG.last, boot: DBG.boot, src: 'py'}, 4000);
+        if (DBG.boot && r.boot !== DBG.boot) DBG.last = 0;
+        DBG.boot = r.boot; DBG.pyok = true;
+        const add = (r.entries || []).filter(e => e.n > DBG.last);
+        DBG.last = r.last;
+        if (add.length) {
+          const lastT = DBG.ents.length ? DBG.ents[DBG.ents.length - 1].t : 0;
+          add.forEach(e => DBG.ents.push(e));
+          if (add.some(e => e.t < lastT - 0.4)) { DBG.ents.sort((a, b) => a.t - b.t); DBG.views.filter(v => !v.rem).forEach(dbgRepaint); }
+          else add.forEach(e => dbgPaint(e, false));
+        }
+        if (JSON.stringify(r.patches || []) !== JSON.stringify(DBG.patches || [])) { DBG.patches = r.patches || []; DBG.views.filter(v => !v.rem).forEach(dbgPatches); }
+      } catch (e) { DBG.pyok = false; }
+    }
+    dbgStatus();
+  } finally {
+    DBG.busy = 0;
+    clearTimeout(DBG.t); if (DBG.tab || DBG.fl) DBG.t = setTimeout(dbgPoll, DBG.miss ? Math.min(3200, 1000 + DBG.miss * 400) : 1000);
+  }
+}
+let DBGPG, DBGFL, DBGFAB;
+function dbgBuild() {
+  if (DBGPG) return;
+  DBGPG = document.createElement('div'); DBGPG.id = 'dbgpg'; DBGPG.className = 'dbgpg';
+  DBGPG.innerHTML = `<div class="dbghd"><button class="ib" data-act="dbgclose" aria-label="Назад">${ico('chevl')}</button><div class="tx"><b data-r="ttl">Дебаг</b><span data-r="sub"></span></div><button class="ib" data-act="dbgwin" aria-label="Плаваюче вікно" title="Плаваюче вікно">${ico('win')}</button><button class="ib" data-act="dbgcopy" aria-label="Копіювати журнал">${ico('copy')}</button><button class="ib" data-act="dbgclear" aria-label="Очистити">${ico('trash')}</button></div>${dbgViewHTML()}`;
+  document.body.appendChild(DBGPG);
+  DBGFL = document.createElement('div'); DBGFL.id = 'dbgfl'; DBGFL.className = 'dbgfl';
+  DBGFL.innerHTML = `<div class="dbghd sm" data-r="grab"><span class="dbgic">${ico('bug')}</span><b data-r="ttl">Дебаг</b><span class="sp"></span><button class="ib" data-act="dbgexp" aria-label="Відкрити як вкладку" title="Як вкладку">${ico('expand')}</button><button class="ib" data-act="dbgcopy" aria-label="Копіювати журнал">${ico('copy')}</button><button class="ib" data-act="dbgclear" aria-label="Очистити">${ico('trash')}</button><button class="ib" data-act="dbgfl" aria-label="Закрити">${ico('close')}</button></div>${dbgViewHTML()}<i class="dbgrs" data-r="rs"></i>`;
+  document.body.appendChild(DBGFL);
+  DBGFAB = document.createElement('button'); DBGFAB.id = 'dbgfab'; DBGFAB.className = 'dbgfab hide'; DBGFAB.setAttribute('aria-label', 'Дебаг'); DBGFAB.innerHTML = ico('bug');
+  document.body.appendChild(DBGFAB);
+  DBG.vt = dbgMakeView(DBGPG, 'tab'); DBG.vf = dbgMakeView(DBGFL, 'float');
+  // перетягувана плаваюча кнопка
+  let st = null, pos = null;
+  try { pos = JSON.parse(localStorage.getItem('dbgfab') || 'null'); } catch (e) {}
+  const put = (x, y) => { const W = innerWidth, H = innerHeight; x = Math.max(6, Math.min(W - 52, x)); y = Math.max(60, Math.min(H - 110, y)); DBGFAB.style.left = x + 'px'; DBGFAB.style.top = y + 'px'; return [x, y]; };
+  put(...(pos ? [pos.x, pos.y] : [innerWidth - 58, innerHeight * 0.55]));
+  DBGFAB.addEventListener('pointerdown', ev => { st = {x: ev.clientX, y: ev.clientY, ox: DBGFAB.offsetLeft, oy: DBGFAB.offsetTop, mv: false}; try { DBGFAB.setPointerCapture(ev.pointerId); } catch (e) {} DBGFAB.classList.add('drag'); });
+  DBGFAB.addEventListener('pointermove', ev => { if (!st) return; const dx = ev.clientX - st.x, dy = ev.clientY - st.y; if (!st.mv && Math.hypot(dx, dy) > 7) st.mv = true; if (st.mv) put(st.ox + dx, st.oy + dy); });
+  const up = ev => {
+    if (!st) return; const s = st; st = null; DBGFAB.classList.remove('drag');
+    if (!s.mv) { if (ev.type === 'pointerup') A.dbgfl(); return; }
+    const [x, y] = put(DBGFAB.offsetLeft < innerWidth / 2 ? 8 : innerWidth - 54, DBGFAB.offsetTop);
+    try { localStorage.setItem('dbgfab', JSON.stringify({x, y})); } catch (e) {}
+  };
+  DBGFAB.addEventListener('pointerup', up); DBGFAB.addEventListener('pointercancel', up);
+  // плаваюче вікно (планшет і ПК): перетягування за шапку та зміна розміру за кутик
+  const geo = () => { try { return JSON.parse(localStorage.getItem('dbgwin') || 'null'); } catch (e) { return null; } };
+  const saveGeo = () => { try { localStorage.setItem('dbgwin', JSON.stringify({x: DBGFL.offsetLeft, y: DBGFL.offsetTop, w: DBGFL.offsetWidth, h: DBGFL.offsetHeight})); } catch (e) {} };
+  window.dbgPlaceWin = () => {
+    const win = dbgWide(); DBGFL.classList.toggle('win', win);
+    if (!win) { ['left', 'top', 'width', 'height'].forEach(k => { DBGFL.style[k] = ''; }); return; }
+    const g = geo() || {}, W = innerWidth, H = innerHeight, w = Math.max(340, Math.min(g.w || 560, W - 16)), h = Math.max(240, Math.min(g.h || 480, H - 16));
+    DBGFL.style.width = w + 'px'; DBGFL.style.height = h + 'px';
+    DBGFL.style.left = Math.max(0, Math.min(g.x == null ? W - w - 24 : g.x, W - w)) + 'px'; DBGFL.style.top = Math.max(0, Math.min(g.y == null ? 70 : g.y, H - 60)) + 'px';
+  };
+  let drag = null;
+  DBGFL.querySelector('[data-r=grab]').addEventListener('pointerdown', ev => {
+    if (!DBGFL.classList.contains('win') || ev.target.closest('button')) return;
+    drag = {x: ev.clientX, y: ev.clientY, ox: DBGFL.offsetLeft, oy: DBGFL.offsetTop}; try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch (e) {} ev.preventDefault();
+  });
+  DBGFL.querySelector('[data-r=grab]').addEventListener('pointermove', ev => { if (!drag) return; DBGFL.style.left = Math.max(0, Math.min(innerWidth - 80, drag.ox + ev.clientX - drag.x)) + 'px'; DBGFL.style.top = Math.max(0, Math.min(innerHeight - 40, drag.oy + ev.clientY - drag.y)) + 'px'; });
+  ['pointerup', 'pointercancel'].forEach(t => DBGFL.querySelector('[data-r=grab]').addEventListener(t, () => { if (drag) { drag = null; saveGeo(); } }));
+  let rs = null;
+  DBG.vf.rs.addEventListener('pointerdown', ev => { rs = {x: ev.clientX, y: ev.clientY, w: DBGFL.offsetWidth, h: DBGFL.offsetHeight}; try { DBG.vf.rs.setPointerCapture(ev.pointerId); } catch (e) {} ev.preventDefault(); });
+  DBG.vf.rs.addEventListener('pointermove', ev => { if (!rs) return; DBGFL.style.width = Math.max(340, Math.min(innerWidth - DBGFL.offsetLeft, rs.w + ev.clientX - rs.x)) + 'px'; DBGFL.style.height = Math.max(240, Math.min(innerHeight - DBGFL.offsetTop, rs.h + ev.clientY - rs.y)) + 'px'; });
+  ['pointerup', 'pointercancel'].forEach(t => DBG.vf.rs.addEventListener(t, () => { if (rs) { rs = null; saveGeo(); } }));
+  window.addEventListener('resize', () => { put(DBGFAB.offsetLeft, DBGFAB.offsetTop); if (DBG.fl) dbgPlaceWin(); });
+  if (window.visualViewport) { const kb = () => { const vv = visualViewport; document.documentElement.style.setProperty('--kb', Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop)) + 'px'); }; visualViewport.addEventListener('resize', kb); visualViewport.addEventListener('scroll', kb); }
+}
+function dbgFabVisible() { return dbgOn() && !!S.set.dbg_fab && !PC_APP; }
+function dbgApply() {
+  dbgBuild();
+  const on = dbgOn();
+  DBGFAB.classList.toggle('hide', !dbgFabVisible());
+  if (!on) { dbgHide(DBG.vt); dbgHide(DBG.vf); }
+  else {
+    if (!DBGX.booted) { DBGX.booted = true; dbgPatchBoot(); }
+    if (DBG.fl && !dbgFabVisible() && !dbgWide() && !PC_APP) dbgHide(DBG.vf);
+  }
+}
+function dbgSetRem(v, rem) {
+  v.rem = rem || null; v.root.classList.toggle('rem', !!rem);
+  v.bn.innerHTML = rem ? `<b>Дебаг ІНШОГО пристрою</b><span>Усі команди виконуються на «${esc(rem.name)}», а не на цьому пристрої.</span>` : '';
+  v.pr.textContent = rem ? rem.name.slice(0, 10) + ' ›' : '›';
+  v.in.placeholder = rem ? 'Команда для «' + rem.name + '» (help)…' : 'Команда або JS-код…';
+  if (v.ttl) v.ttl.textContent = rem ? 'Дебаг · ' + rem.name : 'Дебаг';
+  dbgPatches(v);
+}
+function dbgHide(v) {
+  if (!v || !v.root.classList.contains('on')) return;
+  v.root.classList.remove('on');
+  if (v === DBG.vt) { DBG.tab = false; document.body.classList.remove('dbgon'); }
+  else { DBG.fl = false; document.body.classList.remove('dbgflon'); if (DBGFAB) DBGFAB.classList.remove('act'); }
+  try { document.activeElement && document.activeElement.blur(); } catch (e) {}
+}
+function dbgShow(mode, rem) {
+  dbgBuild();
+  const cur = DBG.tab ? DBG.vt : (DBG.fl ? DBG.vf : null);
+  if (rem === undefined) rem = cur ? cur.rem : null;  // перемикання «вкладка ↔ вікно» зберігає ціль
+  if (!dbgOn() && !rem) { toast('Увімкніть «Дебаг-меню» у Функціях розробника', true); return; }
+  const v = mode === 'tab' ? DBG.vt : DBG.vf, o = mode === 'tab' ? DBG.vf : DBG.vt;
+  const fresh = rem && (!cur || !cur.rem || cur.rem.id !== rem.id);
+  dbgHide(o); dbgSetRem(v, rem);
+  v.root.classList.add('on');
+  if (mode === 'tab') { DBG.tab = true; document.body.classList.add('dbgon'); }
+  else { DBG.fl = true; document.body.classList.add('dbgflon'); DBGFAB.classList.add('act'); dbgPlaceWin(); }
+  try { localStorage.setItem('dbgmode', mode); } catch (e) {}
+  if (fresh) { DBG.rents = []; DBG.rlast = 0; DBG.rboot = ''; DBG.rjs = null; DBG.miss = 0; DBG.rpatches = []; dbgRAdd('sys', 'Підключаюсь до «' + rem.name + '»…'); }
+  dbgRepaint(v); dbgStatus(); dbgPoll(true);
+  if (!IOS_APP && !matchMedia('(pointer:coarse)').matches) setTimeout(() => { try { v.in.focus(); } catch (e) {} }, 60);
+}
+Object.assign(A, {
+  dbgopen() { let m = 'tab'; try { m = localStorage.getItem('dbgmode') || 'tab'; } catch (e) {} dbgShow(m === 'win' ? 'win' : 'tab', null); },
+  dbgwinopen() { dbgShow('win', null); },
+  dbgclose() { dbgHide(DBG.vt); },
+  dbgfl() { if (DBG.fl) dbgHide(DBG.vf); else dbgShow('win', null); },
+  dbgexp() { dbgShow('tab'); },
+  dbgwin() { dbgShow('win'); },
+  dbgfabtog() { setOpt('dbg_fab', !S.set.dbg_fab); dbgApply(); if (route().name === 'settings') render(); },
+  dbgflt(el) { DBG.flt = el.dataset.m; DBG.views.forEach(dbgRepaint); },
+  dbgq(el) { const v = DBG.views.find(x => x.root.contains(el)); if (v) dbgRun(v, el.dataset.c); },
+  dbgpt(el) { const v = DBG.views.find(x => x.root.contains(el)); if (v) dbgRun(v, 'patch toggle ' + el.dataset.n); },
+  dbghist(el) { const v = DBG.views.find(x => x.root.contains(el)); if (v) { dbgHist(v, -1); try { v.in.focus(); } catch (e) {} } },
+  dbgclear(el) { const v = DBG.views.find(x => x.root.contains(el)); if (v) dbgRun(v, 'clear'); },
+  async dbgcopy(el) {
+    const v = DBG.views.find(x => x.root.contains(el)) || DBG.vt, f = DBG_FLT[DBG.flt] || DBG_FLT.all;
+    const t = dbgList(v).filter(f).slice(-400).map(e => new Date(e.t * 1000).toTimeString().slice(0, 8) + ' ' + (e.s === 'js' ? 'JS' : 'PY') + ' ' + e.lv + ' ' + e.m).join('\n');
+    toast(await copyText(t) ? 'Журнал скопійовано' : 'Не вдалося скопіювати', false, 'check');
+  },
+  ddebug(el) { const p = peerOf(el.dataset.id); closeSheet(); if (p) dbgShow(dbgWide() ? 'win' : 'tab', {id: p.id, name: p.name, kind: p.kind}); },
+});
+document.addEventListener('keydown', ev => {
+  if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyD' && dbgOn()) {
+    ev.preventDefault(); ev.stopPropagation();
+    if (DBG.tab) dbgHide(DBG.vt); else if (DBG.fl) dbgHide(DBG.vf); else A.dbgopen();
+  }
+}, true);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) dbgPoll(true); });
+window.addEventListener('pageshow', () => dbgPoll(true));
+setInterval(async () => {  // мирний режим: пересилаємо console на Python (для віддаленого перегляду) й виконуємо JS-команди, які прислав інший пристрій
+  if (document.hidden || !dbgOn()) { if (DBG.pend.length > 200) DBG.pend.splice(0, DBG.pend.length - 100); return; }
+  try {
+    if (DBG.pend.length) { const b = DBG.pend.splice(0, 40); await dbgRaw('/api/dbg/push', {entries: b}, 3000).catch(() => {}); }
+    const r = await dbgRaw('/api/dbg/q', {}, 3000);
+    for (const j of (r.jobs || [])) {
+      let ok = true, out = '';
+      try { out = dbgFmt(await dbgEval(j.code)); } catch (e) { ok = false; out = dbgFmt(e); }
+      dbgRaw('/api/dbg/res', {id: j.id, ok, out, quiet: j.quiet}, 3000).catch(() => {});
+    }
+  } catch (e) {}
+}, 800);
+setTimeout(() => { try { dbgApply(); } catch (e) {} }, 800);
+
 loadLib(_bootCached ? 'vis' : false).then(() => { pollJobs(); pollNotifs(); checkInterrupted(); }).catch(e => {
   $('#root').innerHTML = `<div class="empty"><div class="big">${ico('plug')}</div><h2>Зв'язок з Python втрачено</h2><p>${esc(e.message)}</p></div>`;
 });
@@ -20029,7 +21286,7 @@ if (PC_APP) (function () {
 
   const onBar = e => { const bar = e.target.closest && e.target.closest('#root .bar'); return bar && !e.target.closest('button,a,input,select,textarea,.ib,[data-act]'); };
   // поверх усього (завантаження аніме, діалоги, плеєр, заставка) верхня смужка теж тягне вікно
-  const ovl = () => { const pl = $('#player'); return !!document.querySelector('#oppage,#layer .back-d,#pairlay,#splash:not(.out)') || !!(pl && !pl.classList.contains('hide')); };
+  const ovl = () => { const pl = $('#player'); return !!document.querySelector('#oppage,#layer .back-d,#pairlay,#dbgpg.on,#splash:not(.out)') || !!(pl && !pl.classList.contains('hide')); };
   const onTop = e => e.clientY < 48 && ovl() && !(e.target.closest && e.target.closest('button,a,input,select,textarea,label,.ib,.wc,.rzh,.sheet,.cb,.sk,.vc .tb,[data-act]:not([data-act=backdrop])'));
   document.addEventListener('mousedown', e => { if (e.button === 0 && (onBar(e) || onTop(e))) post('drag'); }, true);
   document.addEventListener('dblclick', e => { if (onBar(e) || onTop(e)) post('max'); }, true);
