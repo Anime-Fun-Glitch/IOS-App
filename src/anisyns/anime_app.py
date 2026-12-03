@@ -5151,11 +5151,17 @@ def _refresh_quals(kid, e):
 def _note_eps(e, dub, eps):
   ch = False
   pv = e.setdefault('previews', {}).setdefault(_dk(dub), {})
+  cnt = collections.Counter(x.get('preview') for x in eps if x.get('preview'))
   for x in eps:
     if x.get('links'):
       ch = _note_quals(e, dub, x['ordinal'], x['links']) or ch
-    if x.get('preview') and pv.get(str(x['ordinal'])) != x['preview']:
-      pv[str(x['ordinal'])] = x['preview']
+    prv = x.get('preview')
+    if prv and cnt[prv] > 3 and len(eps) > 6:  # одна картинка на багатьох серіях — це не обкладинка серії; кадр знімемо зі стріму
+      prv = None
+      if pv.pop(str(x['ordinal']), None):
+        ch = True
+    if prv and pv.get(str(x['ordinal'])) != prv:
+      pv[str(x['ordinal'])] = prv
       ch = True
   return ch
 
@@ -5689,14 +5695,47 @@ _THUMB_SEM = _ASem(2)
 _THUMB_FAIL = {}
 
 
-def _thumb_path(kid, dub, n):
+def _thumb_path(kid, dub, n, src=''):
   d = os.path.join(BASE_DIR, '.cache', 'thumbs')
   os.makedirs(d, exist_ok=True)
-  h = hashlib.sha1((dub or '').encode('utf8')).hexdigest()[:6]
+  h = hashlib.sha1(((dub or '') + '|' + (src or '')).encode('utf8')).hexdigest()[:6]  # озвучка + джерело (сайт): після переключення сайту старі кадри не підтягуються
   return os.path.join(d, f'{kid}_{h}_{n}.jpg')
 
 
-def _thumb_from_stream(url, hdrs, path):
+_THUMB_MD5 = {}
+
+
+def _thumb_dup(kid, dub, n, path):
+  """Той самий кадр уже є в іншої серії (заставка, спільна сцена)? Тоді знімемо з іншого місця."""
+  try:
+    with open(path, 'rb') as f:
+      md = hashlib.md5(f.read()).hexdigest()
+  except OSError:
+    return False
+  d = _THUMB_MD5.setdefault((kid, _dk(dub)), {})
+  if md in d and d[md] != str(n):
+    return True
+  d[md] = str(n)
+  return False
+
+
+def _thumb_gc(days=45):
+  """Кадри серій, які давно не відкривали (старі сайти/озвучки), видаляємо."""
+  try:
+    td = os.path.join(BASE_DIR, '.cache', 'thumbs')
+    lim = time.time() - days * 86400
+    for fn in os.listdir(td):
+      fp = os.path.join(td, fn)
+      try:
+        if os.path.getmtime(fp) < lim:
+          os.remove(fp)
+      except OSError:
+        pass
+  except OSError:
+    pass
+
+
+def _thumb_from_stream(url, hdrs, path, frac=0.38):
   """Кадр зі стріму без ffmpeg-мережі (на iOS ffmpeg часто не вміє https): качаємо один сегмент (або початок mp4) через requests, кадр знімає ffmpeg з локального файлу."""
   tmp = path + '.tmp.ts'
   try:
@@ -5708,7 +5747,7 @@ def _thumb_from_stream(url, hdrs, path):
       segs, enc = load_playlist(url, sess)
       if not segs or enc:
         return False
-      seg = segs[min(len(segs) - 1, 6)]
+      seg = segs[min(len(segs) - 1, max(3, int(len(segs) * frac)))]  # з середини серії: на початку майже в кожної — однакові заставка/опенінг (звідси «дублі» в довгих серіалів)
       r = sess.get(seg, timeout=(8, 25))
       if r.status_code != 200 or not r.content:
         return False
@@ -5741,8 +5780,12 @@ def api_thumb(kid, n):
   key, e = _find(kid)
   n = _num_arg(n)
   dub = e.get('dubbing')
-  path = _thumb_path(kid, dub, n)
+  path = _thumb_path(kid, dub, n, e.get('url') or '')
   if os.path.exists(path) and os.path.getsize(path) > 0:
+    try:
+      os.utime(path, None)  # «свіжість» для очищення старих кадрів
+    except OSError:
+      pass
     return path
   prev = ((e.get('previews') or {}).get(_dk(dub)) or {}).get(str(n))
   with _THUMB_SEM:
@@ -5798,8 +5841,15 @@ def api_thumb(kid, n):
             except Exception:
               pass
           q, url, hdrs, player = ep_choice(ep, '360p')
-          if url and shutil.which('ffmpeg') and _thumb_from_stream(url, hdrs, path):
-            return path
+          if url and shutil.which('ffmpeg'):
+            fr = 0.28 + (int(float(n)) % 6) * 0.06
+            if _thumb_from_stream(url, hdrs, path, fr):
+              if _thumb_dup(kid, dub, n, path):  # такий самий кадр уже в іншої серії — беремо інше місце
+                _rm(path)
+                if not _thumb_from_stream(url, hdrs, path, min(0.9, fr + 0.23)):
+                  _rm(path)
+              if os.path.exists(path) and os.path.getsize(path) > 0:
+                return path
         except Exception:
           pass
       _THUMB_FAIL[(kid, dub, n)] = time.time()
@@ -6471,8 +6521,12 @@ def _do_switch(kid, url):
     e['known'] = sorted({x['ordinal'] for x in eps} | files)
     e['new'] = []
     e['quals'], e['previews'], e['skips'] = {}, {}, {}
-    e.setdefault('ep_titles', {}).update({str(x['ordinal']): x['title'] for x in eps if x['title']})
+    e['ep_titles'] = {str(x['ordinal']): x['title'] for x in eps if x['title']}  # назви серій — нового сайту (старі не лишаються)
     e['meta'] = {**(e.get('meta') or {}), **{k: v for k, v in (info['meta'] or {}).items() if v}}
+    for k_ in ('next', 'fin', 'eps_total'):  # дані попереднього сайту (таймер наступної серії тощо) не лишаються, якщо новий сайт їх не має
+      e['meta'].pop(k_, None)
+      if (info['meta'] or {}).get(k_):
+        e['meta'][k_] = info['meta'][k_]
     e['checked'] = _now()
     e['chk_ts'] = time.time()
   _note_eps(e, dub, eps)
@@ -8250,14 +8304,52 @@ def _b64d(s):
 SEG_CACHE = collections.OrderedDict()  # url → (bytes, content-type); випереджальне читання сегментів
 SEG_BYTES = [0]
 SEG_MAX = 80 * 1024 * 1024
+
+
+def _seg_max():
+  return (220 if PC_APP else 80) * 1024 * 1024  # на ПК пам'яті вдосталь — тримаємо більше сегментів 1080p наперед
 SEG_INFLIGHT = set()
 SEG_LOCK = threading.Lock()
-PREFETCH = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+PREFETCH = concurrent.futures.ThreadPoolExecutor(max_workers=6)
 
 
 def _seg_type(url, ctype=''):
   ext = url.split('?')[0].rsplit('.', 1)[-1].lower()
   return {'ts': 'video/mp2t', 'm4s': 'video/iso.segment', 'mp4': 'video/mp4', 'aac': 'audio/aac'}.get(ext) or ctype.split(';')[0] or 'video/mp2t'
+
+
+def _up_get(url, hdrs, stream=False, tries=3):
+  """Запит до CDN з повторами: короткий збій сегмента не має ламати відтворення (раніше плеєр бачив помилку й перезапускав серію)."""
+  last = None
+  for i in range(tries):
+    try:
+      r = SESS.get(url, headers=hdrs, timeout=(6, 30), stream=stream)
+      if r.status_code in (200, 206) or r.status_code in (400, 401, 403, 404, 410, 416):
+        return r
+      last = r
+      dbg_log('warn', 'hls: CDN відповів %s (спроба %d) %s' % (r.status_code, i + 1, url[-70:]))
+    except requests.RequestException as ex:
+      last = ex
+      dbg_log('warn', 'hls: збій CDN (%s, спроба %d) %s' % (type(ex).__name__, i + 1, url[-70:]))
+    time.sleep(0.25 * (i + 1))
+  if isinstance(last, Exception):
+    raise last
+  return last
+
+
+def _seg_wait(url, tmo=30):
+  """Сегмент уже качається випереджальним читанням — чекаємо його, а не качаємо вдруге (інакше канал ділиться навпіл і плеєр «захлинається»)."""
+  t0 = time.time()
+  while time.time() - t0 < tmo:
+    with SEG_LOCK:
+      hit = SEG_CACHE.get(url)
+      busy = url in SEG_INFLIGHT
+    if hit:
+      return hit
+    if not busy:
+      return None
+    time.sleep(0.04)
+  return None
 
 
 def _seg_fetch(url, hdrs):
@@ -8266,12 +8358,12 @@ def _seg_fetch(url, hdrs):
       return
     SEG_INFLIGHT.add(url)
   try:
-    r = SESS.get(url, headers={**HEADERS, **hdrs}, timeout=(6, 25))
+    r = _up_get(url, {**HEADERS, **hdrs}, tries=2)
     if r.status_code == 200 and r.content:
       with SEG_LOCK:
         SEG_CACHE[url] = (r.content, _seg_type(url, r.headers.get('content-type') or ''))
         SEG_BYTES[0] += len(r.content)
-        while SEG_BYTES[0] > SEG_MAX and SEG_CACHE:
+        while SEG_BYTES[0] > _seg_max() and SEG_CACHE:
           _, (b, _) = SEG_CACHE.popitem(last=False)
           SEG_BYTES[0] -= len(b)
   except Exception:
@@ -8751,8 +8843,8 @@ def _rewrite_playlist(text, base, sid):
   st = STREAMS.get(sid)
   if st is not None and segs:  # запам'ятовуємо порядок, щоб читати наперед
     for i, u in enumerate(segs):
-      st['next'][u] = segs[i + 1:i + 5]
-    _prefetch(segs[:3], st['headers'])
+      st['next'][u] = segs[i + 1:i + 9]
+    _prefetch(segs[:4], st['headers'])
   return '\n'.join(out) + '\n'
 
 
@@ -9148,13 +9240,16 @@ class Handler(BaseHTTPRequestHandler):
     if not rng:
       with SEG_LOCK:
         hit = SEG_CACHE.get(url)
+        busy = url in SEG_INFLIGHT
+      if not hit and busy:
+        hit = _seg_wait(url)
       if hit:
         self._bytes(hit[0], hit[1], extra={'Cache-Control': 'max-age=600'})
         _prefetch(st['next'].get(url, []), st['headers'])
         return
     if rng:
       hdrs['Range'] = rng
-    r = SESS.get(url, headers=hdrs, timeout=(6, 25), stream=True)
+    r = _up_get(url, hdrs, stream=True)
     ctype = (r.headers.get('content-type') or '').lower()
     is_pl = 'mpegurl' in ctype or url.split('?')[0].endswith('.m3u8')
     if is_pl:
@@ -12580,6 +12675,7 @@ def start():
     pass
   watchdog_start()
   threading.Thread(target=_meta_refresh_loop, daemon=True).start()
+  threading.Thread(target=_thumb_gc, daemon=True).start()
   AC['gen'] += 1
   threading.Thread(target=_autocheck_loop, args=(AC['gen'],), daemon=True).start()
   print(f'✅ Додаток запущено: http://{HOST}:{PORT}/')
@@ -13666,19 +13762,24 @@ body{padding-left:var(--lft);padding-right:var(--rgt)}
 .dbgbn{display:none;padding:8px 14px;background:rgba(255,170,0,.16);color:#ffb84d;font-size:13px;line-height:1.35}
 .dbgpg.rem .dbgbn{display:block}.dbgbn b{display:block;letter-spacing:.04em;text-transform:uppercase;font-size:12px}
 .dbgpg.rem .dbghd{border-bottom-color:rgba(255,170,0,.5)}
-.dbgflt{display:flex;gap:6px;align-items:center;padding:8px 12px;overflow-x:auto}
+.dbgflt{display:flex;gap:6px;align-items:center;padding:8px 12px}
 .dbgflt button,.dbgqk button{border:0;border-radius:999px;padding:6px 12px;font-size:13px;background:var(--card,rgba(255,255,255,.07));color:inherit;white-space:nowrap;cursor:pointer}
 .dbgflt button.on{background:var(--acc,#6c8cff);color:#fff}
 .dbgst{margin-left:auto;font-size:12px;font-style:normal;opacity:.8;white-space:nowrap;padding-left:8px}
 .dbgst.ok{color:#5fd38d}.dbgst.warn{color:#ffb84d}.dbgst.bad{color:#ff6b6b}
 .dbglog{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 10px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;user-select:text;-webkit-user-select:text}
-.dl{display:flex;gap:6px;padding:2px 0;border-bottom:1px solid rgba(255,255,255,.04);align-items:baseline}
-.dl .tm{opacity:.45;font-style:normal;flex:none}
-.dl .sb{font-style:normal;flex:none;font-size:10px;padding:1px 5px;border-radius:5px;background:rgba(120,160,255,.22);color:#9db8ff}
-.dl.spy .sb{background:rgba(120,220,160,.2);color:#7fe0a8}
-.dl .tx{white-space:pre-wrap;word-break:break-word;min-width:0}
-.dl.lerr .tx{color:#ff7b7b}.dl.lwarn .tx{color:#ffc15e}.dl.lin .tx{color:#9db8ff}.dl.lres .tx{color:#7fe0a8}.dl.lsys .tx{opacity:.6;font-style:italic}
-.dbgqk{display:flex;gap:6px;overflow-x:auto;padding:6px 12px}
+.dbr{display:flex;gap:6px;padding:2px 0;border-bottom:1px solid rgba(255,255,255,.04);align-items:baseline}
+.dbr .tm{opacity:.45;font-style:normal;flex:none}
+.dbr .sb{font-style:normal;flex:none;font-size:10px;padding:1px 5px;border-radius:5px;background:rgba(120,160,255,.22);color:#9db8ff}
+.dbr.spy .sb{background:rgba(120,220,160,.2);color:#7fe0a8}
+.dbr .tx{white-space:pre-wrap;word-break:break-word;min-width:0}
+.dbr.lerr .tx{color:#ff7b7b}.dbr.lwarn .tx{color:#ffc15e}.dbr.lin .tx{color:#9db8ff}.dbr.lres .tx{color:#7fe0a8}.dbr.lsys .tx{opacity:.6;font-style:italic}
+.dbgqk,.dbgflt,.dbgpt{flex:none;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;touch-action:pan-x;scrollbar-width:none;cursor:grab}
+.dbgqk{display:flex;gap:6px;padding:6px 12px}
+.dbgqk::-webkit-scrollbar,.dbgflt::-webkit-scrollbar,.dbgpt::-webkit-scrollbar{display:none}
+.dbgqk button,.dbgflt button,.dbgpt button{flex:none}
+.dbgqk.drag,.dbgflt.drag{cursor:grabbing}
+.dbgqk.drag button,.dbgflt.drag button{pointer-events:none}
 .dbgin{display:flex;gap:6px;align-items:center;padding:8px 12px calc(8px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line,rgba(255,255,255,.08))}
 .dbgin .pr{opacity:.6;font:14px ui-monospace,Menlo,monospace;max-width:90px;overflow:hidden;white-space:nowrap}
 .dbgin textarea{flex:1;min-width:0;border:0;border-radius:12px;padding:10px 12px;font:16px/1.3 ui-monospace,Menlo,Consolas,monospace;background:var(--card,rgba(255,255,255,.07));color:inherit;outline:none;resize:none;max-height:140px;overflow-y:auto}
@@ -13704,6 +13805,8 @@ body{padding-left:var(--lft);padding-right:var(--rgt)}
 @media (min-width:700px){.dbglog{font-size:13px}.dbgpg .dbglog,.dbgpg .dbgin,.dbgpg .dbgflt,.dbgpg .dbgqk,.dbgpg .dbgpt{width:100%;max-width:1100px;margin-left:auto;margin-right:auto}}
 @media (max-width:699px) and (orientation:landscape){.dbgfl{height:calc(100vh - 16px)}}
 .dbgfl{padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
+.dbr .tx a.dbgurl{color:#7fb0ff;text-decoration:underline;cursor:pointer;word-break:break-all}
+.grp .row .ri{width:22px;height:22px;flex:none;color:var(--mu)}.grp .row .ri svg{width:100%;height:100%}
 body.dbgon #toast{z-index:3100}
 body.dbgflon .dbgfab,body.dbgon .dbgfab{display:none}
 #toast{position:fixed;left:50%;top:calc(66px + var(--top));transform:translateX(-50%);z-index:100;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;width:92%}
@@ -13769,7 +13872,9 @@ button:active,.card:active,.btn:active,.ib:active,#tabs a:active,.dchip:active{t
 .chip.sitechip .site{width:18px;height:18px;border-radius:6px;font-size:9px}
 .dubs{display:flex;gap:8px;overflow-x:auto;overflow-y:hidden;padding:2px 16px 10px;scrollbar-width:none}
 .dubs::-webkit-scrollbar{display:none}
-.eprng{grid-column:1/-1;display:flex;gap:6px;overflow-x:auto;padding:4px 14px 10px;scrollbar-width:none}.eprng::-webkit-scrollbar{display:none}
+.eprng{grid-column:1/-1;display:flex;flex-wrap:nowrap;gap:6px;overflow-x:auto;overflow-y:hidden;padding:4px 14px 10px;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;touch-action:pan-x pan-y;cursor:grab}.eprng::-webkit-scrollbar{display:none}
+.eprng .dchip{flex:none;white-space:nowrap}.eprng .dchip small{margin-left:6px;opacity:.6;font-size:11px}.eprng.drag{cursor:grabbing}.eprng.drag .dchip{pointer-events:none}
+html[data-pc] .eprng{scrollbar-width:auto;scrollbar-color:auto}html[data-pc] .eprng::-webkit-scrollbar{display:block;height:6px}html[data-pc] .eprng::-webkit-scrollbar-thumb{background:#ffffff30;border-radius:3px}html[data-pc] .eprng::-webkit-scrollbar-thumb:hover{background:#ffffff4d}html[data-pc] .eprng::-webkit-scrollbar-track{background:transparent}
 .dchip{flex:none;display:inline-flex;align-items:center;gap:6px;border:1px solid #ffffff14;background:var(--s2);border-radius:99px;padding:7px 13px;font-size:13px;font-weight:600;color:var(--mu)}
 .dchip small{font-weight:700;font-size:11px;background:#173a2b;color:var(--ok);border-radius:99px;padding:1px 6px}
 .dchip.on{background:linear-gradient(135deg,var(--ac),#6a5cff);color:#fff;border-color:transparent;box-shadow:0 4px 14px #6a5cff55}
@@ -15526,7 +15631,7 @@ function settingsHTML() {
       <label class="row sub"><input type="checkbox" data-set="show_scrollbar" ${S.set.show_scrollbar ? 'checked' : ''}><div class="tx"><b>Смуга прокрутки</b><span class="d">Повертає білу смугу праворуч, що показує, наскільки прокручено сторінку. Вимкнено — смуги не видно ніде (на iPhone змінюється після перезапуску).</span></div></label>
       <label class="row sub"><input type="checkbox" data-set="old_cards" ${S.set.old_cards ? 'checked' : ''}><div class="tx"><b>Старий блоковий стиль</b><span class="d">Повертає у вкладці аніме другий варіант відображення серій (картки). Вимкнено — доступні лише список і блоки як у пульті.</span></div></label>
       <label class="row sub"><input type="checkbox" data-set="dbg" ${S.set.dbg ? 'checked' : ''}><div class="tx"><b>Дебаг-меню</b><span class="d">Консоль, журнал і командний рядок для діагностики. ${PC_APP ? 'Відкривається клавішами Ctrl+Shift+D.' : 'Плаваюча кнопка вмикається нижче.'} Додає перемикач «Віддалений дебаг» у вкладці «Пристрої».</span></div></label>
-      ${S.set.dbg ? `${IOS_APP ? `<button class="row sub btnrow" data-act="dbgfabtog">${ico('bug')}<div class="tx"><b>${S.set.dbg_fab ? 'Сховати плаваючу кнопку' : 'Показати плаваючу кнопку'}</b><span class="d">Кнопка дебагу поверх застосунку; її можна перетягувати.</span></div></button>` : ''}<button class="row sub btnrow" data-act="dbgopen">${ico('bug')}<div class="tx"><b>Відкрити дебаг</b><span class="d">${PC_APP ? 'Те саме — Ctrl+Shift+D (повторне натискання закриває).' : 'Відкриває консоль на весь екран.'}</span></div></button><button class="row sub btnrow" data-act="dbgwinopen">${ico('win')}<div class="tx"><b>Плаваюче вікно</b><span class="d">${IOS_APP && innerWidth < 700 ? 'Невелика панель поверх застосунку.' : 'Окреме вікно поверх програми: його можна перетягувати й змінювати розмір, програма під ним працює.'}</span></div></button>` : ''}
+      ${S.set.dbg ? `${IOS_APP ? `<div class="row sub" role="button" tabindex="0" data-act="dbgfabtog"><span class="ri">${ico('bug')}</span><div class="tx"><b>${S.set.dbg_fab ? 'Сховати плаваючу кнопку' : 'Показати плаваючу кнопку'}</b><span class="d">Кнопка дебагу поверх застосунку; її можна перетягувати.</span></div></div>` : ''}<div class="row sub" role="button" tabindex="0" data-act="dbgopen"><span class="ri">${ico('bug')}</span><div class="tx"><b>Відкрити дебаг</b><span class="d">${PC_APP ? 'Те саме — Ctrl+Shift+D (повторне натискання закриває).' : 'Відкриває консоль на весь екран.'}</span></div></div><div class="row sub" role="button" tabindex="0" data-act="dbgwinopen"><span class="ri">${ico('win')}</span><div class="tx"><b>Плаваюче вікно</b><span class="d">${IOS_APP && innerWidth < 700 ? 'Невелика панель поверх застосунку.' : 'Окреме вікно поверх програми: його можна перетягувати й змінювати розмір, програма під ним працює.'}</span></div></div>` : ''}
       ${IOS_APP ? `<label class="row sub"><input type="checkbox" data-set="plain_wv" ${S.set.plain_wv ? 'checked' : ''}><div class="tx"><b>Штатний WebView</b><span class="d">Замість власної оболонки — стандартний WebView Toga, без фонових циклів. Діє після перезапуску застосунку.</span></div></label>` : ''}
     </div></div>
   </div>`;
@@ -15932,7 +16037,11 @@ function epRange(it, scope) {
   if (p == null) { const i = it.episodes.findIndex(e => !e.watched); p = Math.floor((i < 0 ? n - 1 : i) / EP_PG); }
   p = Math.max(0, Math.min(pages - 1, p));
   let c = '';
-  for (let i = 0; i < pages; i++) { const a = i * EP_PG + 1, b = Math.min(n, (i + 1) * EP_PG); c += `<button class="dchip${i === p ? ' on' : ''}" data-act="eprng" data-p="${i}" data-s="${scope}">${a}–${b}</button>`; }
+  for (let i = 0; i < pages; i++) {  // підписи — РЕАЛЬНІ номери серій блока (456–500), а не позиції; якщо в блоці є пропуски номерів — показуємо скільки серій насправді
+    const f = i * EP_PG, l = Math.min(n, (i + 1) * EP_PG) - 1, a = it.episodes[f].n, b = it.episodes[l].n, cnt = l - f + 1;
+    const na = parseFloat(a), nb = parseFloat(b), gap = isFinite(na) && isFinite(nb) && Math.round(nb - na + 1) !== cnt;
+    c += `<button class="dchip${i === p ? ' on' : ''}" data-act="eprng" data-p="${i}" data-s="${scope}" title="${cnt} серій">${esc(String(a))}${String(a) === String(b) ? '' : '–' + esc(String(b))}${gap ? `<small>${cnt}</small>` : ''}</button>`;
+  }
   return {from: p * EP_PG, to: Math.min(n, (p + 1) * EP_PG), chips: `<div class="eprng">${c}</div>`};
 }
 function nextEp(it) {
@@ -16221,6 +16330,15 @@ function paintSel0() {  // зміна вибору без перемальову
   try { dockLayout(); } catch (e) {}
 }
 S.thOk = new Set();
+(function () {  // блоки діапазонів: колесо миші → горизонтальна прокрутка, перетягування мишею, активний блок по центру
+  document.addEventListener('wheel', ev => { const sc = ev.target.closest && ev.target.closest('.eprng'); if (sc && sc.scrollWidth > sc.clientWidth && Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { sc.scrollLeft += ev.deltaY; ev.preventDefault(); } }, {passive: false});
+  let d = null;
+  document.addEventListener('pointerdown', ev => { const sc = ev.pointerType === 'mouse' && ev.button === 0 && ev.target.closest && ev.target.closest('.eprng'); if (sc) d = {sc, x: ev.clientX, l: sc.scrollLeft, m: false}; });
+  window.addEventListener('pointermove', ev => { if (!d) return; const dx = ev.clientX - d.x; if (!d.m && Math.abs(dx) > 5) { d.m = true; d.sc.classList.add('drag'); } if (d.m) d.sc.scrollLeft = d.l - dx; });
+  window.addEventListener('pointerup', () => { if (d) { const sc = d.sc, m = d.m; d = null; if (m) setTimeout(() => sc.classList.remove('drag'), 0); } });
+  const center = () => document.querySelectorAll('.eprng:not([data-c])').forEach(sc => { sc.dataset.c = '1'; const on = sc.querySelector('.dchip.on'); if (on) { const r = on.getBoundingClientRect(), b = sc.getBoundingClientRect(); sc.scrollLeft += r.left - b.left - (b.width - r.width) / 2; } });
+  new MutationObserver(center).observe(document.documentElement, {childList: true, subtree: true});
+})();
 function thOk(img) { img.classList.add('ld'); if (img.dataset.k) S.thOk.add(img.dataset.k); }  // запам'ятовуємо: при перемальовуванні картинка одразу видима, без блимання
 
 function epJob(kid, n) {  // активне завантаження цієї серії (якість видно ще до завершення)
@@ -16228,13 +16346,18 @@ function epJob(kid, n) {  // активне завантаження цієї с
   return r;
 }
 function epJobTxt(j) { return (j.status === 'running' ? 'завантажую' : 'у черзі') + (j.q ? ' · ' + j.q : ''); }
+function thv(it) {  // ключ кешу обкладинок серій: інший сайт/озвучка = інші картинки (інакше браузер і наш кеш віддають старі)
+  const d = (it.dubs || []).find(x => x.active), t = (it.url || '') + '|' + (d ? d.name : '');
+  let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
 function epCardHTML(it, e, i) {
   const sel = S.sel.has(String(e.n)), sm = S.selMode;
   const tag = e.downloaded
     ? `<span class="tag dl">${ico('download')}${esc([e.q, e.size ? fmtSize(e.size) : ''].filter(Boolean).join(' · ') || 'скачано')}</span>`
     : (epJob(it.id, e.n) ? `<span class="tag dl">${ico('download')}${esc(epJobTxt(epJob(it.id, e.n)))}</span>` : `<span class="tag">${ico('cloud')}онлайн${e.qs && e.qs.length ? ' · до ' + esc(e.qs[0]) : ''}</span>`);
-  const tk = it.id + '|' + e.n + '|' + (e.downloaded ? 1 : 0);
-  const img = e.th ? `<img loading="lazy" class="${S.set.blur_thumbs ? 'bl' : ''}${S.thOk.has(tk) ? ' ld' : ''}" data-k="${esc(tk)}" alt="" src="/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}" onload="thOk(this)" onerror="this.remove()">` : '';
+  const tk = it.id + '|' + e.n + '|' + (e.downloaded ? 1 : 0) + '|' + thv(it);
+  const img = e.th ? `<img loading="lazy" class="${S.set.blur_thumbs ? 'bl' : ''}${S.thOk.has(tk) ? ' ld' : ''}" data-k="${esc(tk)}" alt="" src="/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}&s=${thv(it)}" onload="thOk(this)" onerror="this.remove()">` : '';
   return `<div class="ec${ENTER ? ' enter' : ''}${sel ? ' sel' : ''}${e.watched ? ' w' : ''}" data-n="${esc(e.n)}" style="--i:${Math.min(i || 0, 12)}">
     <div class="th" data-act="${sm ? 'sel' : 'play'}">${img}
       <span class="num">${esc(e.n)}</span>
@@ -16252,7 +16375,7 @@ function epMode() { return S.epView === 'cards' && !S.set.old_cards ? 'list' : S
 function epRmHTML(it, e, i) {  // «блоки як у пульті» + значки: переглянуто / скачано, якість і розмір текстом
   const PR = pdRm(it.id, e.n, S.selMode);
   const sel = S.sel.has(String(e.n)), sm = S.selMode, dl = !!e.downloaded;
-  const thi = e.th ? `<div class="thi${S.set.blur_thumbs ? ' bl' : ''}" style="background-image:url('/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${dl ? 1 : 0}')"></div>` : '';
+  const thi = e.th ? `<div class="thi${S.set.blur_thumbs ? ' bl' : ''}" style="background-image:url('/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${dl ? 1 : 0}&s=${thv(it)}')"></div>` : '';
   const jb = !dl ? epJob(it.id, e.n) : null;
   const qt = PR.short === 2 ? '' : dl ? [e.q, e.size ? fmtSize(e.size) : ''].filter(Boolean).join(' · ') : jb ? epJobTxt(jb) : ('онлайн' + (!PR.short && e.qs && e.qs.length ? ' · до ' + e.qs[0] : ''));
   return `<div class="rme erm${ENTER ? ' enter' : ''}${sel ? ' sel' : ''}${e.watched ? ' w' : ''}" data-n="${esc(e.n)}" style="--i:${Math.min(i || 0, 12)}">
@@ -18408,6 +18531,25 @@ window.__pipMsg = m => {
   }
 };
 /* ---------- власна гучність (окрема від системної; до 200%) ---------- */
+let CURSRC = null, SREAT = 0, SREAT_T = 0;
+const WD = {t: -1, f: -1, stuck: 0, fstuck: 0, seekT: 0};
+function pev(m, lv) { try { if (typeof dbgAdd === 'function') dbgAdd(lv || 'info', 'player: ' + m, 'js'); } catch (e) {} }
+function silentReattach(why) {  // перепідключення того ж потоку з поточної секунди: без екрана завантаження і без скидання серії
+  if (!CURSRC || !S.cur || S.cur.id !== CURSRC.id || S.cur.n !== CURSRC.n || Date.now() - SREAT_T < 1500) return false;
+  SREAT++; SREAT_T = Date.now();
+  const keep = V.currentTime || P.good || 0, was = !V.paused || !!V.error || WD.stuck > 0;
+  pev('тихий перезапуск потоку (' + why + ') з ' + keep.toFixed(1) + ' с, спроба ' + SREAT, 'warn');
+  const old = V.onloadedmetadata;
+  const mine = () => {
+    psSpeedApply();
+    if (keep > 1) { P.prog = true; setTimeout(() => { P.prog = false; }, 800); try { V.currentTime = keep; } catch (e) {} }
+    if (V.onloadedmetadata === mine) V.onloadedmetadata = old;
+    if (was) { const pr = V.play(); if (pr && pr.catch) pr.catch(() => {}); }
+  };
+  V.onloadedmetadata = mine;
+  try { V.src = CURSRC.url; V.load(); } catch (e) { V.onloadedmetadata = old; return false; }
+  return true;
+}
 let AUD = null;  // Web Audio створюємо лише коли користувач змінив гучність (за 100% звук іде як є, найнадійніше для фону й PiP)
 const ownVol = () => PC_APP || !!(S.set && S.set.own_vol);  // на ПК гучність плеєра завжди власна (вимкнути не можна)
 function volMax() { return S.set && S.set.vol_max >= 200 ? 200 : 100; }
@@ -18417,7 +18559,13 @@ function volCtx() {  // Web Audio створюємо лише коли спра�
   const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
   let ctx; try { ctx = new C({latencyHint: 'interactive'}); } catch (e) { ctx = new C(); }  // малий буфер виводу: iOS інакше ще ~секунду грає «старий» звук після перемотки/паузи
   const src = ctx.createMediaElementSource(V), g = ctx.createGain();
-  src.connect(g); g.connect(ctx.destination); AUD = {ctx, g, duck: false}; return AUD;
+  src.connect(g); g.connect(ctx.destination); AUD = {ctx, g, duck: false};
+  ctx.onstatechange = () => {  // iOS переводить контекст в suspended/interrupted (блокування екрана, дзвінок) — звук зникає, а відео йде
+    pev('AudioContext → ' + ctx.state, ctx.state === 'running' ? 'info' : 'warn');
+    if (ctx.state !== 'running' && !document.hidden && S.cur && !V.paused) { try { ctx.resume().catch(() => {}); } catch (e) {} }
+  };
+  if (S.cur && !V.paused) setTimeout(() => { try { P.prog = true; setTimeout(() => { P.prog = false; }, 800); V.currentTime = V.currentTime; } catch (e) {} }, 250);  // після підключення Web Audio елемент треба «підштовхнути», інакше звук і картинка розходяться
+  return AUD;
 }
 function volWake() {  // iOS дозволяє створити/запустити аудіоконтекст лише в жесті користувача: робимо це в момент торкання повзунка
   if (!ownVol()) return;
@@ -18560,7 +18708,7 @@ async function play(id, n, startT, _retry, soft) {
     Object.assign(PS_INFO, {id, n, quals: s.quals || [], dub: s.dub || '', dq: s.dq || null, q: s.quality || null}); psTouch(); if (!$('#pset').classList.contains('hide')) psPaint();
     if (s.skips_pending) pollSkips(id, n);
     if (soft) { msg.classList.add('hide'); try { V.pause(); } catch (er) {} }
-    V.src = s.url; volRestore(); psSpeedApply();
+    V.src = s.url; CURSRC = {id, n, url: s.url, type: s.type}; SREAT = 0; WD.t = -1; WD.f = -1; WD.stuck = 0; volRestore(); psSpeedApply();
     const nx2 = it.episodes[it.episodes.findIndex(x => x.n === n) + 1]; if (nx2 && !nx2.downloaded) warm(id, nx2.n, ((psGet(id) || {}).dub) || it.dubbing);
     const resume = startT > 1 ? startT : (e && e.pos > 5 && !e.watched ? e.pos : 0); SKRES = resume > 1 ? resume : 0;
     if (PCPIP.on && PCPIP.loading) pcPipNewSrc(s.url, resume);
@@ -18574,6 +18722,7 @@ async function play(id, n, startT, _retry, soft) {
         V.src = s.url; V.addEventListener('loadedmetadata', () => { if (keep > 1) V.currentTime = keep; V.play().catch(() => {}); }, {once: true});
         return;
       }
+      if (s.type !== 'file' && SREAT < 3 && silentReattach('onerror ' + ((V.error && V.error.code) || ''))) return;  // спершу тихо перепідключаємо потік з того ж місця, без вікна «Готую відео»
       if (s.type !== 'file' && PRET < 2) { PRET++; const keep = V.currentTime || P.good || resume || 0; msg.classList.remove('hide'); msg.innerHTML = ico('hourglass') + 'Повторюю спробу…'; setTimeout(() => { if (S.cur && S.cur.id === id && S.cur.n === n) play(id, n, keep, true); }, 700); return; }
       msg.classList.remove('hide'); msg.innerHTML = ico('error') + esc('Не вдалося відтворити відео.' + (s.type !== 'file' ? ' Спробуйте іншу якість або завантажте серію.' : '')); };
     const p = V.play(); if (p && p.catch) p.catch(() => {});
@@ -18933,6 +19082,32 @@ V.addEventListener('seeking', () => {
   for (const k of ['opening', 'ending']) { const w = win(k); if (w && ((t >= w[0] - 0.2 && t < w[1]) || (t < P.lastT && w[1] > a && w[0] < b))) skDone[k] = true; }
   P.sinceSeek = 0; P.lastT = t; nxCancel(); skSoft = null; skBack = null;  // ручна перемотка прибирає «Дивитись інтро/аутро»
 });
+/* ---------- вартовий плеєра: застиглий кадр / час, невидима картинка після перемотки ---------- */
+const vfr = () => { try { const q = V.getVideoPlaybackQuality && V.getVideoPlaybackQuality(); if (q && q.totalVideoFrames >= 0) return q.totalVideoFrames - (q.droppedVideoFrames || 0) * 0; } catch (e) {} return typeof V.webkitDecodedFrameCount === 'number' ? V.webkitDecodedFrameCount : -1; };
+function seekNudge(why) {  // картинка лишилась на кадрі «до перемотки» — просимо декодер віддати кадр поточної позиції
+  if (!S.cur || V.seeking) return;
+  const t = V.currentTime; pev('підштовхування кадру (' + why + ') на ' + t.toFixed(2) + ' с', 'warn');
+  try { P.prog = true; setTimeout(() => { P.prog = false; }, 800); V.currentTime = Math.max(0, t + 0.001); } catch (e) {}
+}
+V.addEventListener('seeked', () => {
+  WD.seekT = Date.now(); const f0 = vfr(), was = !V.paused;
+  if (f0 < 0 || !V.videoWidth) return;
+  const t0 = V.currentTime;
+  setTimeout(() => { if (!S.cur || V.seeking || Math.abs(V.currentTime - t0) > 0.6 + (was ? 1 : 0)) return; if (V.paused && vfr() <= f0 && !WD.nudged) { WD.nudged = 1; seekNudge('після перемотки, пауза'); setTimeout(() => { WD.nudged = 0; }, 1500); } }, 350);
+});
+V.addEventListener('play', () => { if (Date.now() - WD.seekT < 4000) WD.fstuck = 1; });
+setInterval(() => {
+  if (!S.cur || !CURSRC || document.hidden || V.paused || V.ended || V.seeking || pipOn() || V.webkitDisplayingFullscreen) { WD.t = -1; WD.stuck = 0; WD.fstuck = 0; return; }
+  const t = V.currentTime, f = vfr();
+  if (WD.t >= 0 && Math.abs(t - WD.t) < 0.05) {  // час стоїть, хоча відео «грає»
+    if (V.readyState >= 3) { if (++WD.stuck === 4) { pev('час стоїть 4 с при readyState=' + V.readyState, 'warn'); seekNudge('час стоїть'); } }
+    if (WD.stuck >= 9 && CURSRC.type !== 'file') { WD.stuck = 0; silentReattach('час стоїть 9 с'); }
+  } else WD.stuck = 0;
+  if (WD.fstuck && f >= 0) {  // після перемотки/старту звук іде, а кадри не змінюються
+    if (WD.f >= 0 && f <= WD.f && V.readyState >= 3 && t > WD.t + 0.2) { if (++WD.fstuck >= 3) { WD.fstuck = 0; seekNudge('кадри не оновлюються, звук іде'); } } else if (f > WD.f) WD.fstuck = 0;
+  }
+  WD.t = t; WD.f = f;
+}, 1000);
 /* ---------- режим плеєра (iOS), Now Playing, повний екран, PiP ---------- */
 const ZM = {fill: false, on: false, d0: 0, base: 1, cur: 1, t: 0, f: 1};
 try { ZM.fill = localStorage.getItem('vfill') === '1'; } catch (e) {}
@@ -19005,7 +19180,7 @@ function npPoster() {
   const {it, e, n} = c, mode = npCover();
   try {
     if (mode === 'last' && NPF.id === it.id && NPF.n === n && NPF.v) return new URL(`/npframe?v=${NPF.v}`, location.href).href;
-    if (mode !== 'anime' && e && e.th) return new URL(`/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}`, location.href).href;
+    if (mode !== 'anime' && e && e.th) return new URL(`/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}&s=${thv(it)}`, location.href).href;
     if (it.meta && it.meta.poster) return new URL(it.meta.poster, location.href).href;
   } catch (er) {}
   return '';
@@ -19147,6 +19322,7 @@ V.addEventListener('seeking', () => {
 ['seeked', 'playing'].forEach(ev => V.addEventListener(ev, () => { if (SMUT && !V.seeking) { clearTimeout(SMT); SMT = setTimeout(smuteOff, 220); } }));
 V.addEventListener('pause', () => { smuteOff(); audDuck(true); });
 ['playing', 'play'].forEach(ev => V.addEventListener(ev, () => { if (AUD && AUD.duck && !V.seeking && !SMUT) audDuck(false); }));
+['touchend', 'pointerup', 'click'].forEach(ev => document.addEventListener(ev, () => { if (AUD && AUD.ctx.state !== 'running' && S.cur && !V.paused) { try { AUD.ctx.resume().catch(() => {}); } catch (e) {} } }, {passive: true, capture: true}));  // iOS пускає resume() лише з жесту
 function audRescue() {  // після повернення з фону аудіосесія/AudioContext iOS буває «перервана» — піднімаємо звук без перезапуску програми
   try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
   try { if (AUD && AUD.ctx.state !== 'running') AUD.ctx.resume().catch(() => {}); } catch (e) {}
@@ -20182,7 +20358,7 @@ function rmEps() {
   return rg.chips + (it.episodes || []).map((e, i) => {
     if (i < rg.from || i >= rg.to) return '';
     const cur = st.id === it.id && String(st.ep) === String(e.n), pend = S.rm.pend && S.rm.pend.kid === it.id && String(S.rm.pend.n) === String(e.n);
-    const thi = e.th ? `<div class="thi${S.set.blur_thumbs ? ' bl' : ''}" style="background-image:url('/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}')"></div>` : '';  // немає обкладинки серії — порожній фон
+    const thi = e.th ? `<div class="thi${S.set.blur_thumbs ? ' bl' : ''}" style="background-image:url('/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}&s=${thv(it)}')"></div>` : '';  // немає обкладинки серії — порожній фон
     return `<button class="rme${cur ? ' cur' : ''}${e.watched ? ' w' : ''}${pend ? ' pend' : ''}" data-act="rmep" data-n="${esc(e.n)}" style="--i:${Math.min(i, 10)}"><div class="th">${thi}<span class="num">${esc(e.n)}</span>${cur ? `<span class="eq">${ico('play')} Грає</span>` : pend ? `<span class="eq">${ico('spinner')}</span>` : ''}${e.new ? '<span class="nw">нова</span>' : ''}${e.pos > 5 && !e.watched ? `<span class="rs">${ico('clock')}${fmtT(e.pos)}</span>` : ''}</div><div class="n">Серія ${esc(e.n)}${e.watched ? `<span class="wk" title="Переглянуто">${ico('eye')}</span>` : ''}</div>${e.title ? `<div class="tt">${esc(e.title)}</div>` : ''}${dd && String(e.n) in dd ? `<div class="rdl" title="Скачано на «${esc(RC.name || '')}»">${ico('download')}${esc(dd[String(e.n)] || 'скачано')}</div>` : ''}</button>`;
   }).join('');
 }
@@ -20980,6 +21156,13 @@ function dbgMakeView(root, kind) {
     else if (ev.key === 'Escape') { ev.stopPropagation(); dbgHide(v); }
   });
   ['keydown', 'keyup', 'keypress'].forEach(t => root.addEventListener(t, ev => { if (!(ev.ctrlKey && ev.shiftKey && ev.code === 'KeyD')) ev.stopPropagation(); }));  // гарячі клавіші плеєра/програми не чіпають поле вводу
+  root.querySelectorAll('.dbgqk,.dbgflt,.dbgpt').forEach(sc => {  // горизонтальна прокрутка: колесо миші, перетягування мишею, дотик — нативно
+    sc.addEventListener('wheel', ev => { if (sc.scrollWidth > sc.clientWidth && Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { sc.scrollLeft += ev.deltaY; ev.preventDefault(); } }, {passive: false});
+    let d = null;
+    sc.addEventListener('pointerdown', ev => { if (ev.pointerType === 'mouse' && ev.button === 0) d = {x: ev.clientX, l: sc.scrollLeft, m: false}; });
+    window.addEventListener('pointermove', ev => { if (!d) return; const dx = ev.clientX - d.x; if (!d.m && Math.abs(dx) > 5) { d.m = true; sc.classList.add('drag'); } if (d.m) sc.scrollLeft = d.l - dx; });
+    window.addEventListener('pointerup', () => { if (d) { const m = d.m; d = null; if (m) setTimeout(() => sc.classList.remove('drag'), 0); } });
+  });
   DBG.views.push(v);
   return v;
 }
@@ -20992,9 +21175,16 @@ function dbgHist(v, d) {
 function dbgList(v) { return v.rem ? DBG.rents : DBG.ents; }
 function dbgRow(e) {
   const d = document.createElement('div'), t = new Date(e.t * 1000), p = x => String(x).padStart(2, '0');
-  d.className = 'dl l' + e.lv + ' s' + e.s;
+  d.className = 'dbr l' + e.lv + ' s' + e.s;
   d.innerHTML = `<i class="tm">${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}</i><i class="sb">${e.s === 'js' ? 'JS' : 'PY'}</i><span class="tx"></span>`;
-  d.lastChild.textContent = (e.lv === 'in' ? '› ' : '') + e.m;
+  const tx = d.lastChild, txt = (e.lv === 'in' ? '› ' : '') + e.m, re = /https?:\/\/[^\s<>"')]+/g;
+  let last = 0, m;
+  while ((m = re.exec(txt))) {
+    if (m.index > last) tx.appendChild(document.createTextNode(txt.slice(last, m.index)));
+    const a = document.createElement('a'); a.className = 'dbgurl'; a.href = m[0]; a.dataset.act = 'dbgurl'; a.dataset.u = m[0]; a.textContent = m[0]; tx.appendChild(a);
+    last = m.index + m[0].length;
+  }
+  if (last < txt.length) tx.appendChild(document.createTextNode(txt.slice(last)));
   return d;
 }
 function dbgRepaint(v) {
@@ -21199,6 +21389,7 @@ function dbgShow(mode, rem) {
   if (!IOS_APP && !matchMedia('(pointer:coarse)').matches) setTimeout(() => { try { v.in.focus(); } catch (e) {} }, 60);
 }
 Object.assign(A, {
+  dbgurl(el, ev) { if (ev && ev.preventDefault) ev.preventDefault(); openSite(el.dataset.u); },
   dbgopen() { let m = 'tab'; try { m = localStorage.getItem('dbgmode') || 'tab'; } catch (e) {} dbgShow(m === 'win' ? 'win' : 'tab', null); },
   dbgwinopen() { dbgShow('win', null); },
   dbgclose() { dbgHide(DBG.vt); },
