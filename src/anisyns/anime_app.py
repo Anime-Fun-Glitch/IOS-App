@@ -2669,59 +2669,122 @@ _OK_Q = {'mobile': '144p', 'lowest': '240p', 'low': '360p', 'sd': '480p', 'hd': 
 CVH_BAD = [0.0]  # коли CVH API востаннє відповів 403 — деякий час одразу йдемо в OK-ембед, щоб не смикати API
 
 
-def ok_embed_links(vid):
-  """Відео CVH — це відео OK.ru (VK) з id vkId. Публічний ембед віддає ті самі mp4/HLS без API CVH: ok.ru/videoembed/<id>."""
-  h = {'Referer': 'https://ok.ru/', 'Origin': 'https://ok.ru'}
-  last = None
-  for host in ('ok.ru', 'm.ok.ru'):
-    try:
-      r = http_get('https://%s/videoembed/%s' % (host, int(vid)), headers={**HEADERS, 'Referer': 'https://player.cdnvideohub.com/', 'Accept-Language': 'ru,en;q=0.8'}, timeout=12, retries=1)
-    except Cancelled:
-      raise
-    except Exception as ex:
-      last = '%s: %s' % (host, ex)
-      continue
-    if r.status_code != 200:
-      last = '%s: HTTP %s' % (host, r.status_code)
-      continue
-    t = r.text
-    meta = None
-    m = re.search(r'data-options="([^"]+)"', t)
-    try:
-      if m:
-        opts = json.loads(htmllib.unescape(m.group(1)))
-        fv = opts.get('flashvars') or {}
-        md = fv.get('metadata')
-        if md:
-          meta = json.loads(md) if isinstance(md, str) else md
-        elif fv.get('metadataUrl'):
-          meta = http_get(fv['metadataUrl'], headers={**HEADERS, 'Referer': 'https://ok.ru/'}, timeout=12, retries=1).json()
-    except Cancelled:
-      raise
-    except Exception as ex:
-      last = 'розбір ембеда: %s' % ex
-    if not meta:
-      last = last or '%s: у сторінці немає metadata (%d байт)' % (host, len(t))
-      continue
-    links = {}
-    for v in meta.get('videos') or []:
+def _ok_find(obj, key, depth=0):
+  """Шукає значення ключа в довільно вкладеному JSON."""
+  if depth > 6:
+    return None
+  if isinstance(obj, dict):
+    if key in obj and obj[key]:
+      return obj[key]
+    for v in obj.values():
+      r = _ok_find(v, key, depth + 1)
+      if r:
+        return r
+  elif isinstance(obj, list):
+    for v in obj[:20]:
+      r = _ok_find(v, key, depth + 1)
+      if r:
+        return r
+  return None
+
+
+def _ok_meta_links(meta, h):
+  links = {}
+  for v in _ok_find(meta, 'videos') or []:
+    if isinstance(v, dict):
       q = _OK_Q.get(str(v.get('name')))
       if q and v.get('url'):
         links.setdefault(q, v['url'])
-    hls = meta.get('hlsManifestUrl') or meta.get('hlsMasterPlaylistUrl') or meta.get('ondemandHls')
-    if hls:
+  hls = _ok_find(meta, 'hlsManifestUrl') or _ok_find(meta, 'hlsMasterPlaylistUrl') or _ok_find(meta, 'ondemandHls')
+  if hls:
+    try:
+      for q, u in _hls_to_links(hls, h).items():
+        links.setdefault(q, u)
+    except Cancelled:
+      raise
+    except Exception as ex:
+      dbg_log('warn', 'OK hls: %s' % str(ex)[:160])
+  return links
+
+
+def ok_embed_links(vid):
+  """Відео CVH — це відео OK.ru (VK) з id vkId. Беремо метадані так само, як це робить плеєр OK/yt-dlp:
+  1) POST ok.ru/dk?cmd=videoPlayerMetadata; 2) запасно — розбір сторінки ok.ru/videoembed/<id>."""
+  vid = int(vid)
+  h = {'Referer': 'https://ok.ru/', 'Origin': 'https://ok.ru'}
+  notes = []
+  # 1) API метаданих
+  for host in ('ok.ru', 'm.ok.ru'):
+    try:
+      r = http_post('https://%s/dk?cmd=videoPlayerMetadata' % host, data={'cmd': 'videoPlayerMetadata', 'mid': str(vid)},
+                    headers={**HEADERS, 'Referer': 'https://ok.ru/video/%d' % vid, 'Origin': 'https://ok.ru', 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json, text/plain, */*'}, timeout=12, retries=1)
+      txt = r.text or ''
       try:
-        for q, u in _hls_to_links(hls, h).items():
-          links.setdefault(q, u)
-      except Cancelled:
-        raise
-      except Exception as ex:
-        last = 'hls: %s' % ex
-    if links:
-      dbg_log('info', 'CVH: джерела з OK-ембеда %s: %s' % (vid, ','.join(sorted(links, key=qnum))))
-      return links, h
-    last = last or '%s: у metadata немає відео' % host
-  raise RuntimeError('OK-ембед: %s' % last)
+        meta = r.json()
+      except Exception:
+        meta = None
+      if isinstance(meta, dict):
+        links = _ok_meta_links(meta, h)
+        if links:
+          dbg_log('info', 'CVH: джерела з OK-API %s: %s' % (vid, ','.join(sorted(links, key=qnum))))
+          return links, h
+        notes.append('dk %s: HTTP %s ключі=%s %s' % (host, r.status_code, list(meta)[:10], txt[:160].replace('\n', ' ')))
+      else:
+        notes.append('dk %s: HTTP %s %s' % (host, r.status_code, txt[:160].replace('\n', ' ')))
+    except Cancelled:
+      raise
+    except Exception as ex:
+      notes.append('dk %s: %s' % (host, str(ex)[:100]))
+  # 2) сторінка ембеда
+  for host in ('ok.ru', 'm.ok.ru'):
+    try:
+      r = http_get('https://%s/videoembed/%d' % (host, vid), headers={**HEADERS, 'Referer': 'https://player.cdnvideohub.com/', 'Accept-Language': 'ru,en;q=0.8'}, timeout=12, retries=1)
+    except Cancelled:
+      raise
+    except Exception as ex:
+      notes.append('embed %s: %s' % (host, str(ex)[:100]))
+      continue
+    t = r.text or ''
+    meta = None
+    for m in re.finditer(r'data-(?:options|module-options)\s*=\s*(?:"([^"]+)"|\'([^\']+)\')', t):
+      try:
+        opts = json.loads(htmllib.unescape(m.group(1) or m.group(2)))
+      except Exception:
+        continue
+      fv = _ok_find(opts, 'flashvars') or opts
+      md = fv.get('metadata') if isinstance(fv, dict) else None
+      if isinstance(md, str):
+        try:
+          md = json.loads(md)
+        except Exception:
+          md = None
+      if not md and isinstance(fv, dict) and fv.get('metadataUrl'):
+        try:
+          md = http_get(fv['metadataUrl'], headers=h, timeout=12, retries=1).json()
+        except Exception:
+          md = None
+      meta = md or (opts if _ok_find(opts, 'videos') else None)
+      if meta:
+        break
+    if not meta:
+      m2 = re.search(r'"(?:videos)"\s*:\s*(\[\{.+?\}\])', t)
+      if m2:
+        try:
+          meta = {'videos': json.loads(m2.group(1))}
+        except Exception:
+          meta = None
+    if meta:
+      links = _ok_meta_links(meta, h)
+      if links:
+        dbg_log('info', 'CVH: джерела з OK-ембеда %s: %s' % (vid, ','.join(sorted(links, key=qnum))))
+        return links, h
+    title = re.search(r'<title>([^<]{0,80})', t)
+    keys = re.findall(r'data-(module|options|[a-z-]*error[a-z-]*)\s*=', t)[:6]
+    low = t.lower()
+    flag = [w for w in ('captcha', 'blocked', 'недоступн', 'удал', 'закрыт', 'авториз', 'login', 'geo', 'region') if w in low][:4]
+    notes.append('embed %s: HTTP %s %d байт title=%r атрибути=%s маркери=%s' % (host, r.status_code, len(t), title.group(1) if title else '', keys, flag))
+  dbg_log('warn', 'OK-ембед %s: %s' % (vid, ' | '.join(notes)[:900]))
+  raise RuntimeError('OK-ембед: ' + (notes[-1] if notes else 'невідомо')[:200])
 
 
 def cvh_links(iframe_url, referer):
@@ -2738,12 +2801,24 @@ def cvh_links(iframe_url, referer):
   hdr = {'Referer': 'https://player.cdnvideohub.com/', 'Origin': 'https://player.cdnvideohub.com', 'Accept': 'application/json'}
   params = {'pub': '745', 'aggr': 'mali', 'id': title_id}
   data = None
-  for extra in ({'ep': ep} if ep else {}, {}):
+  vt = ''
+
+  def pl_fetch(extra):
+    r = http_get(CVH_API + '/player/sv/playlist', params={**params, **extra}, headers=hdr, timeout=10, retries=1)
+    if r.status_code == 200 and r.text.strip():
+      return r.json()
+    dbg_log('warn', 'CVH playlist: HTTP %s %s' % (r.status_code, r.text[:120].replace('\n', ' ')))
+    return None
+  # Плеєр CVH (video-player.umd.js) дає в плейлисті токен `vt` і передає його у запит відео як ?vt=… — без нього /video/<id> віддає 403.
+  for extra in ({**({'ep': ep} if ep else {}), 'inct': 'true'}, {'inct': 'true'}, {'ep': ep} if ep else {}, {}):
     try:
-      r = http_get(CVH_API + '/player/sv/playlist', params={**params, **extra}, headers=hdr, timeout=10, retries=1)
-      if r.status_code == 200 and r.text.strip():
-        data = r.json()
-        break
+      d0 = pl_fetch(extra)
+      if d0 is not None:
+        if data is None:
+          data = d0
+        if isinstance(d0, dict) and d0.get('vt'):
+          data, vt = d0, d0['vt']
+          break
       dbg_log('warn', 'CVH playlist: HTTP %s %s' % (r.status_code, r.text[:120].replace('\n', ' ')))
     except Cancelled:
       raise
@@ -2779,14 +2854,26 @@ def cvh_links(iframe_url, referer):
         dbg_log('warn', 'CVH→OK %s: %s' % (it.get('vkId'), str(ex)[:200]))
         continue
     try:
-      r = http_get(f'{CVH_API}/player/sv/video/{int(it["vkId"])}', headers=hdr, timeout=10, retries=1)
-      if r.status_code in (403, 429):  # інколи API хоче ті ж pub/aggr, що й плейліст
-        r2 = http_get(f'{CVH_API}/player/sv/video/{int(it["vkId"])}', params={'pub': '745', 'aggr': 'mali', 'id': title_id}, headers=hdr, timeout=10, retries=1)
+      vurl = f'{CVH_API}/player/sv/video/{int(it["vkId"])}'
+      r = http_get(vurl, params={'vt': vt} if vt else None, headers=hdr, timeout=10, retries=1)
+      if r.status_code == 403:  # токен міг застаріти — як і плеєр, беремо свіжий плейліст і повторюємо
+        try:
+          d1 = pl_fetch({**({'ep': ep} if ep else {}), 'inct': 'true'}) or pl_fetch({})
+          vt2 = d1.get('vt') if isinstance(d1, dict) else ''
+          if vt2 and vt2 != vt:
+            vt = vt2
+            r = http_get(vurl, params={'vt': vt}, headers=hdr, timeout=10, retries=1)
+        except Cancelled:
+          raise
+        except Exception as ex:
+          dbg_log('warn', 'CVH vt-оновлення: %s' % str(ex)[:120])
+      if r.status_code in (403, 429):
+        r2 = r
         if r2.status_code == 200:
           r = r2
         else:
           CVH_BAD[0] = time.time()
-          dbg_log('warn', 'CVH API: 403 → переходжу на OK-ембед (заголовки відповіді: %s)' % {k: v for k, v in list(r.headers.items())[:8]})
+          dbg_log('warn', 'CVH API: %s (vt=%s) → переходжу на OK-ембед' % (r.status_code, 'є' if vt else 'немає'))
           try:
             lk, hh = ok_embed_links(it['vkId'])
             return lk, hh, {}
