@@ -2665,6 +2665,65 @@ def _cvh_norm(x):
   return re.sub(r'\s+', ' ', str(x or '')).strip().lower()
 
 
+_OK_Q = {'mobile': '144p', 'lowest': '240p', 'low': '360p', 'sd': '480p', 'hd': '720p', 'full': '1080p', 'quad': '1440p', 'ultra': '2160p'}
+CVH_BAD = [0.0]  # коли CVH API востаннє відповів 403 — деякий час одразу йдемо в OK-ембед, щоб не смикати API
+
+
+def ok_embed_links(vid):
+  """Відео CVH — це відео OK.ru (VK) з id vkId. Публічний ембед віддає ті самі mp4/HLS без API CVH: ok.ru/videoembed/<id>."""
+  h = {'Referer': 'https://ok.ru/', 'Origin': 'https://ok.ru'}
+  last = None
+  for host in ('ok.ru', 'm.ok.ru'):
+    try:
+      r = http_get('https://%s/videoembed/%s' % (host, int(vid)), headers={**HEADERS, 'Referer': 'https://player.cdnvideohub.com/', 'Accept-Language': 'ru,en;q=0.8'}, timeout=12, retries=1)
+    except Cancelled:
+      raise
+    except Exception as ex:
+      last = '%s: %s' % (host, ex)
+      continue
+    if r.status_code != 200:
+      last = '%s: HTTP %s' % (host, r.status_code)
+      continue
+    t = r.text
+    meta = None
+    m = re.search(r'data-options="([^"]+)"', t)
+    try:
+      if m:
+        opts = json.loads(htmllib.unescape(m.group(1)))
+        fv = opts.get('flashvars') or {}
+        md = fv.get('metadata')
+        if md:
+          meta = json.loads(md) if isinstance(md, str) else md
+        elif fv.get('metadataUrl'):
+          meta = http_get(fv['metadataUrl'], headers={**HEADERS, 'Referer': 'https://ok.ru/'}, timeout=12, retries=1).json()
+    except Cancelled:
+      raise
+    except Exception as ex:
+      last = 'розбір ембеда: %s' % ex
+    if not meta:
+      last = last or '%s: у сторінці немає metadata (%d байт)' % (host, len(t))
+      continue
+    links = {}
+    for v in meta.get('videos') or []:
+      q = _OK_Q.get(str(v.get('name')))
+      if q and v.get('url'):
+        links.setdefault(q, v['url'])
+    hls = meta.get('hlsManifestUrl') or meta.get('hlsMasterPlaylistUrl') or meta.get('ondemandHls')
+    if hls:
+      try:
+        for q, u in _hls_to_links(hls, h).items():
+          links.setdefault(q, u)
+      except Cancelled:
+        raise
+      except Exception as ex:
+        last = 'hls: %s' % ex
+    if links:
+      dbg_log('info', 'CVH: джерела з OK-ембеда %s: %s' % (vid, ','.join(sorted(links, key=qnum))))
+      return links, h
+    last = last or '%s: у metadata немає відео' % host
+  raise RuntimeError('OK-ембед: %s' % last)
+
+
 def cvh_links(iframe_url, referer):
   """CVH (cdnvideohub): плейлист за anime_id → відео VK за серією й озвучкою → джерела hls/mpeg."""
   url = 'https:' + iframe_url if iframe_url.startswith('//') else iframe_url
@@ -2709,8 +2768,34 @@ def cvh_links(iframe_url, referer):
   # у межах озвучки пробуємо всі відео, поки не знайдемо джерела
   last = None
   for it in pick[:4]:
+    if time.time() - CVH_BAD[0] < 600:  # API недавно відмовив (403) — не смикаємо його, одразу беремо джерела з OK
+      try:
+        lk, hh = ok_embed_links(it['vkId'])
+        return lk, hh, {}
+      except Cancelled:
+        raise
+      except Exception as ex:
+        last = ex
+        dbg_log('warn', 'CVH→OK %s: %s' % (it.get('vkId'), str(ex)[:200]))
+        continue
     try:
       r = http_get(f'{CVH_API}/player/sv/video/{int(it["vkId"])}', headers=hdr, timeout=10, retries=1)
+      if r.status_code in (403, 429):  # інколи API хоче ті ж pub/aggr, що й плейліст
+        r2 = http_get(f'{CVH_API}/player/sv/video/{int(it["vkId"])}', params={'pub': '745', 'aggr': 'mali', 'id': title_id}, headers=hdr, timeout=10, retries=1)
+        if r2.status_code == 200:
+          r = r2
+        else:
+          CVH_BAD[0] = time.time()
+          dbg_log('warn', 'CVH API: 403 → переходжу на OK-ембед (заголовки відповіді: %s)' % {k: v for k, v in list(r.headers.items())[:8]})
+          try:
+            lk, hh = ok_embed_links(it['vkId'])
+            return lk, hh, {}
+          except Cancelled:
+            raise
+          except Exception as ex:
+            last = ex
+            dbg_log('warn', 'CVH→OK %s: %s' % (it.get('vkId'), str(ex)[:200]))
+            continue
       if r.status_code != 200 or not r.text.strip():
         last = 'HTTP %s %s' % (r.status_code, r.text[:100].replace('\n', ' '))
         dbg_log('warn', 'CVH video %s: %s' % (it.get('vkId'), last))
