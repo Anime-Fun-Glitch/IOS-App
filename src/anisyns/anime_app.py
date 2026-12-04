@@ -22,7 +22,7 @@ import threading
 import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlparse
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urljoin, urlparse
 
 import requests
 
@@ -1301,6 +1301,37 @@ def _kodik_endpoint(origin, html):
 
 
 KODIK_THUMBS = {}
+PL_POSTER = {}  # iframe → картинка-«постер» серії від плеєра (вона є до початку відтворення — дешевше за кадр із відео)
+
+
+def _poster_find(obj, depth=0):
+  """Шукає в JSON/тексті плеєра URL картинки-прев'ю серії."""
+  img = re.compile(r'^https?://[^\s"\']+\.(?:jpe?g|png|webp)(?:\?[^\s"\']*)?$', re.I)
+  key = re.compile(r'poster|thumb|preview|cover|image|screenshot|photo|frame', re.I)
+  if depth > 5:
+    return None
+  if isinstance(obj, dict):
+    for k, v in obj.items():
+      if isinstance(v, str) and key.search(str(k)) and (img.match(v) or v.startswith('http') and 'userapi' in v):
+        return v
+    for v in obj.values():
+      r = _poster_find(v, depth + 1)
+      if r:
+        return r
+  elif isinstance(obj, list):
+    for v in obj[:6]:
+      r = _poster_find(v, depth + 1)
+      if r:
+        return r
+  return None
+
+
+def _poster_html(html):
+  for rx in (r'["\']?poster["\']?\s*[:=]\s*["\'](https?:[^"\']+)["\']', r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)', r'["\'](?:thumb|preview|image|photo_\d+|jpg)["\']\s*:\s*["\'](https?:[^"\']+\.(?:jpe?g|webp|png)[^"\']*)["\']'):
+    m = re.search(rx, html or '', re.I)
+    if m:
+      return m.group(1).replace('\\/', '/').replace('&amp;', '&')
+  return None
 
 
 def kodik_links(iframe_url, referer):
@@ -2598,6 +2629,12 @@ def vk_links(iframe_url, referer, html=None):
     except Exception as ex:
       api_err = ex
     html = http_get(url, headers={'Referer': referer}, timeout=10, retries=1).text
+  try:
+    ps_ = _poster_html(html)
+    if ps_:
+      PL_POSTER[iframe_url] = ps_
+  except Exception:
+    pass
   t = _expand_page(html)
   links = {}
   for m in re.finditer(r'["\']?(?:url|mp4_|mp4|src)(144|240|360|480|720|1080|1440|2160)["\']?\s*[:=]\s*["\'](https?://[^"\']+)["\']', t):
@@ -2648,9 +2685,11 @@ def cvh_links(iframe_url, referer):
       if r.status_code == 200 and r.text.strip():
         data = r.json()
         break
+      dbg_log('warn', 'CVH playlist: HTTP %s %s' % (r.status_code, r.text[:120].replace('\n', ' ')))
     except Cancelled:
       raise
-    except Exception:
+    except Exception as ex:
+      dbg_log('warn', 'CVH playlist: %s: %s' % (type(ex).__name__, str(ex)[:140]))
       continue
   items = (data or {}).get('items') if isinstance(data, dict) else data
   items = [i for i in (items or []) if isinstance(i, dict) and i.get('vkId')]
@@ -2673,17 +2712,30 @@ def cvh_links(iframe_url, referer):
     try:
       r = http_get(f'{CVH_API}/player/sv/video/{int(it["vkId"])}', headers=hdr, timeout=10, retries=1)
       if r.status_code != 200 or not r.text.strip():
+        last = 'HTTP %s %s' % (r.status_code, r.text[:100].replace('\n', ' '))
+        dbg_log('warn', 'CVH video %s: %s' % (it.get('vkId'), last))
         continue
-      src = (r.json() or {}).get('sources') or {}
+      vj = r.json() or {}
+      src = vj.get('sources') or {}
+      pst = _poster_find(vj) or _poster_find(it)
+      if pst:
+        PL_POSTER[iframe_url] = pst
     except Cancelled:
       raise
     except Exception as ex:
       last = ex
+      dbg_log('warn', 'CVH video %s: %s: %s' % (it.get('vkId'), type(ex).__name__, str(ex)[:140]))
       continue
     links = {}
     h = {'Referer': 'https://player.cdnvideohub.com/', 'Origin': 'https://player.cdnvideohub.com'}
     if src.get('hlsUrl'):
-      links.update(_hls_to_links(src['hlsUrl'], h))
+      try:
+        links.update(_hls_to_links(src['hlsUrl'], h))
+      except Cancelled:
+        raise
+      except Exception as ex:
+        last = ex
+        dbg_log('warn', 'CVH hls %s: %s: %s' % (src['hlsUrl'][:80], type(ex).__name__, str(ex)[:140]))
     if src.get('mpegLowUrl'):
       links.setdefault('360p', src['mpegLowUrl'])
     if links:
@@ -2932,11 +2984,14 @@ def resolve_players(players, referer, base_skips=None, limits=(22, 2.5)):
         th = KODIK_THUMBS.pop(iframe, None)
       else:
         links, h, sk, th = pl_res
+        if not th and PL_POSTER.get(iframe):
+          th = [PL_POSTER.pop(iframe)]
       return name, links, (h, sk, th)
     except Cancelled:
       raise
     except Exception as ex:
       PL_ERRS[name] = {'t': time.strftime('%H:%M:%S'), 'iframe': iframe[:300], 'err': str(ex)[:400]}
+      dbg_log('warn', 'плеєр %s: %s: %s' % (name, type(ex).__name__, str(ex)[:260]))
       return name, None, str(ex)
 
   # Чекаємо плеєри не довше за ліміт: після першої успішної відповіді — ще кілька секунд решті, повільні відкидаємо.
@@ -5816,10 +5871,27 @@ def _thumb_any(kid, e, n, path):
   return False
 
 
+def api_thumb_put(kid, n, data):
+  """Кадр серії, знятий самим застосунком (canvas) — працює без ffmpeg (його немає ні на iPhone, ні на ПК)."""
+  key, e = _find(kid)
+  n = _num_arg(n)
+  if not data or data[:2] != b'\xff\xd8' or len(data) > 600 * 1024:
+    raise ValueError('Некоректний кадр')
+  path = _thumb_path(kid, e.get('dubbing'), n, e.get('url') or '')
+  tmp = path + '.up'
+  with open(tmp, 'wb') as f:
+    f.write(data)
+  os.replace(tmp, path)
+  _THUMB_FAIL.pop((kid, e.get('dubbing'), n), None)
+  dbg_log('info', 'обкладинка серії %s збережена з застосунку (%d КБ)' % (n, len(data) // 1024))
+  return {'ok': True}
+
+
 def api_thumb(kid, n):
   """Шлях до скріншота серії: кеш → картинка з сайту → кадр із завантаженого файлу (ffmpeg). Інакше None."""
   key, e = _find(kid)
   n = _num_arg(n)
+  _THUMB_LAST[0], _THUMB_LAST[1] = kid, str(n)
   dub = e.get('dubbing')
   path = _thumb_path(kid, dub, n, e.get('url') or '')
   if os.path.exists(path) and os.path.getsize(path) > 0:
@@ -5874,17 +5946,28 @@ def api_thumb(kid, n):
             try:
               tu = th[len(th) // 2]
               pu = urlparse(tu)
-              r = SESS.get(tu, headers={**HEADERS, 'Referer': 'https://kodikplayer.com/'}, timeout=(6, 15))
-              if r.status_code == 200 and r.content[:2] == b'\xff\xd8':
-                with open(path, 'wb') as f:
+              r = SESS.get(tu, headers={**HEADERS, 'Referer': 'https://kodikplayer.com/' if 'kodik' in pu.netloc.lower() or not pu.netloc else f'{pu.scheme}://{pu.netloc}/'}, timeout=(6, 15))
+              ct_ = (r.headers.get('content-type') or '').lower()
+              if r.status_code == 200 and r.content and (r.content[:2] == b'\xff\xd8' or ct_.startswith('image/')):
+                raw = path + '.pst'
+                with open(raw, 'wb') as f:
                   f.write(r.content)
-                return path
+                if r.content[:2] != b'\xff\xd8' and shutil.which('ffmpeg'):
+                  subprocess.run(['ffmpeg', '-y', '-nostdin', '-loglevel', 'error', '-i', raw, '-vf', 'scale=480:-2', '-q:v', '4', path], capture_output=True, timeout=20)
+                  _rm(raw)
+                else:
+                  os.replace(raw, path)
+                if os.path.exists(path) and os.path.getsize(path) > 0 and not (len(th) == 1 and _thumb_dup(kid, dub, n, path)):  # однаковий постер на всі серії — не годиться
+                  return path
+                _rm(path)
             except Exception:
               pass
-          if shutil.which('ffmpeg') and _thumb_any(kid, e, n, path):
+          if not shutil.which('ffmpeg'):
+            dbg_log('warn', 'обкладинка серії %s: ffmpeg не знайдено — кадр зі стріму зробити неможливо' % n)
+          elif _thumb_any(kid, e, n, path):
             return path
-        except Exception:
-          pass
+        except Exception as ex:
+          dbg_log('warn', 'обкладинка серії %s: помилка %s: %s' % (n, type(ex).__name__, ex))
       _THUMB_FAIL[(kid, dub, n)] = time.time()
   return None
 
@@ -8911,6 +8994,8 @@ def _rewrite_playlist(text, base, sid):
     else:
       out.append(prox(s_))
   st = STREAMS.get(sid)
+  if st is not None and segs and ('#EXT-X-BYTERANGE' in text or len(set(segs)) != len(segs)):
+    segs = []  # сегменти — діапазони одного файлу: кешувати цілий файл не можна, віддаємо як є (Range іде до CDN)
   if st is not None and segs:  # запам'ятовуємо порядок, щоб читати наперед
     for i, u in enumerate(segs):
       st['next'][u] = segs[i + 1:i + 9]
@@ -9107,6 +9192,11 @@ class Handler(BaseHTTPRequestHandler):
       if p == '/api/backup_upload':  # архів з «Файлів» передається сирим тілом — пишемо потоком на диск, без завантаження в пам'ять
         r = api_backup_upload(self)
         return self._json(r)
+      if p == '/api/thumb_put':  # JPEG-кадр сирим тілом
+        q_ = dict(parse_qsl(urlparse(self.path).query))
+        ln = int(self.headers.get('Content-Length') or 0)
+        data = self.rfile.read(ln) if 0 < ln <= 700 * 1024 else b''
+        return self._json(api_thumb_put(q_.get('id'), q_.get('n'), data))
       b = self._body()
       routes = {
           '/api/lookup': lambda: api_lookup_start(b.get('url')),
@@ -12121,6 +12211,8 @@ def _dbg_patch_cmd(arg):
 
 
 _DBG_HELP = [
+    ('players', 'остання помилка кожного плеєра (CVH, Kodik, Alloha, VK…) і що вони віддали'),
+    ('thumb [kid] [N]', 'діагностика обкладинки серії: усі кроки, плеєр, помилки ffmpeg (без аргументів — остання запитана)'),
   ('help', 'цей список'), ('clear', 'очистити журнал'), ('info', 'версія, порт, час роботи, пам\'ять, потоки'), ('peers', 'пристрої та зв\'язок'),
   ('sync', 'стан синхронізації'), ('settings [ключ]', 'налаштування (усі або одне)'), ('set <ключ> <json>', 'змінити налаштування'),
   ('lib [N]', 'перші N записів бібліотеки'), ('threads', 'активні потоки Python'), ('locks', 'чи не завис якийсь замок'),
@@ -12148,12 +12240,65 @@ def _dbg_info():
   return 'порт %s · працює %ds · потоків %d%s\nPython %s · %s\nбібліотека %d · дебаг-журнал %d' % (PORT, time.time() - DBG_T0, threading.active_count(), mem, platform.python_version(), sys.platform, len(library), len(DBG_LOG))
 
 
+_THUMB_LAST = [None, None]
+
+
+def _thumb_diag(arg):
+  a = arg.split()
+  kid = n = None
+  for x in a:
+    if re.fullmatch(r'[\d.]+', x) and kid is not None:
+      n = x
+    elif re.fullmatch(r'[\d.]+', x) and not any(_kid(k) == x for k in library):
+      n = x
+    else:
+      kid = x
+  kid = kid or _THUMB_LAST[0]
+  n = n or _THUMB_LAST[1]
+  if not kid or n is None:
+    return 'Вкажіть: thumb <id аніме> <номер серії> (або відкрийте вкладку серій — тоді підставиться остання)'
+  key, e = _find(kid)
+  out = ['аніме: %s · dub=%s · сайт=%s' % (e.get('title'), e.get('dubbing'), (e.get('site') or {}).get('name') if isinstance(e.get('site'), dict) else e.get('url')), 'ffmpeg: %s' % (shutil.which('ffmpeg') or 'НЕ ЗНАЙДЕНО'), 'мережа: %s' % net_state()['state']]
+  nn = _num_arg(n)
+  path = _thumb_path(kid, e.get('dubbing'), nn, e.get('url') or '')
+  out.append('файл кешу: %s (%s)' % (os.path.basename(path), _fsize(path) if os.path.exists(path) else 'нема'))
+  out.append('прев\'ю від сайту: %s' % (((e.get('previews') or {}).get(_dk(e.get('dubbing'))) or {}).get(str(nn)) or 'нема'))
+  out.append('_THUMB_FAIL: %s' % (_THUMB_FAIL.get((kid, e.get('dubbing'), nn)) and 'так, %d с тому' % (time.time() - _THUMB_FAIL[(kid, e.get('dubbing'), nn)])))
+  try:
+    t0 = time.time(); ep = _get_ep(kid, e, nn)
+    out.append('_get_ep: %.1f с · плеєри=%s · якості=%s · thumbs=%d' % (time.time() - t0, sorted({str(v) for v in (ep.get('players') or {}).values()}), list((ep.get('links') or {}).keys()), len(ep.get('thumbs') or [])))
+  except Exception as ex:
+    return '\n'.join(out + ['_get_ep: ПОМИЛКА %s: %s' % (type(ex).__name__, ex)])
+  links = ep.get('links') or {}
+  for q in sorted(links, key=lambda x: qnum(x) or 0)[:3]:
+    url = links[q]; hdrs = (ep.get('hdrs') or {}).get(q) or ep.get('headers') or {}
+    out.append('— %s: %s (hls=%s, заголовки=%s)' % (q, url[:110], _is_hls(url), sorted(hdrs)))
+    tmp = os.path.join(BASE_DIR, '_thumbdiag.jpg')
+    _rm(tmp)
+    t0 = time.time(); ok1 = _thumb_from_stream(url, hdrs, tmp, 0.4); out.append('   через segment+ffmpeg: %s (%.1f с)' % ('ОК' if ok1 else 'НЕ ВИЙШЛО', time.time() - t0)); _rm(tmp)
+    if shutil.which('ffmpeg'):
+      h = {**HEADERS, **(hdrs or {})}
+      hs = ''.join('%s: %s\r\n' % (k, v) for k, v in h.items() if k.lower() in ('user-agent', 'referer', 'origin', 'cookie', 'authorization', 'x-requested-with'))
+      t0 = time.time()
+      try:
+        r = subprocess.run(['ffmpeg', '-y', '-nostdin', '-loglevel', 'error', '-headers', hs, '-rw_timeout', '15000000', '-ss', '90', '-i', url, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '4', tmp], capture_output=True, timeout=45)
+        out.append('   ffmpeg напряму: rc=%s %s (%.1f с) %s' % (r.returncode, 'ОК' if os.path.exists(tmp) and os.path.getsize(tmp) else 'без файлу', time.time() - t0, (r.stderr or b'').decode('utf8', 'replace').strip()[-400:]))
+      except Exception as ex:
+        out.append('   ffmpeg напряму: ВИНЯТОК %s' % ex)
+      _rm(tmp)
+  return '\n'.join(out)
+
+
 def _dbg_cmd(line):
   parts = line.strip().split(None, 1)
   name = parts[0].lower() if parts else ''
   arg = parts[1] if len(parts) > 1 else ''
   if name == 'help':
     return '\n'.join('%-22s %s' % (a, b) for a, b in _DBG_HELP)
+  if name == 'thumb':
+    return _thumb_diag(arg)
+  if name == 'players':
+    return json.dumps(PL_ERRS, ensure_ascii=False, indent=1)[:6000] or 'помилок плеєрів немає'
   if name == 'clear':
     with DBG_LOCK:
       DBG_LOG.clear()
@@ -14385,6 +14530,7 @@ html[data-pc] ::-webkit-scrollbar-thumb{background:#ffffff22;border-radius:8px;b
 html[data-pc] ::-webkit-scrollbar-thumb:hover{background:#ffffff3d;background-clip:content-box;border:2px solid transparent}
 html[data-pc] select option{background:#171923;color:#eef0f7}
 html[data-pc] #root .bar,html[data-pc] #oppage .bar{padding-right:calc(14px + 159px)}
+html[data-pc] .dbgpg:not(.dbgfl) .dbghd{padding-right:calc(14px + 159px);min-height:62px}  /* кнопки вікна (згорнути/розгорнути/закрити) лежать поверх шапки — лишаємо їм місце */
 html[data-pc] #oppage .bar{min-height:62px}
 html[data-pc] #bkbox .bkc{margin-left:0;margin-right:0}
 html[data-pc] #bkbox{max-width:760px;margin-left:auto;margin-right:auto}
@@ -15069,7 +15215,7 @@ function render() {
   const keepY = (!ENTER && S.lastRender === rkey) ? window.scrollY : -1;  // та сама сторінка перемальовується (напр. «Пам'ять» під час збереження) — не стрибаємо вгору
   if (!ENTER && S.lastRender === rkey && (r.name === 'detail' || r.name === 'home' || r.name === 'group' || r.name === 'new' || r.name === 'search') && root.firstChild) { try { morphInto(root, html); } catch (e) { root.innerHTML = html; } }
   else root.innerHTML = html;
-  descFit();
+  descFit(); setTimeout(thScan, 400);
   if (keepY > 0 && Math.abs(window.scrollY - keepY) > 1) window.scrollTo(0, keepY);
   const rchg = S.lastRender !== rkey;
   S.lastRender = rkey;
@@ -16447,6 +16593,61 @@ function epJob(kid, n) {  // активне завантаження цієї с
   return r;
 }
 function epJobTxt(j) { return (j.status === 'running' ? 'завантажую' : 'у черзі') + (j.q ? ' · ' + j.q : ''); }
+const THG = {}, THQ = [], THDONE = new Set(); let THBUSY = false, THT = 0;
+function thg(it, e) { return THG[it.id + ':' + e.n] ? '&g=' + THG[it.id + ':' + e.n] : ''; }
+function thMiss(img) {  // сервер не зміг дати кадр (ffmpeg немає) — знімаємо його самі з відео
+  const m = /\/thumb\/([^/?]+)\/([^?]+)/.exec(img.getAttribute('src') || ''); img.remove();
+  if (m) thQueue(m[1], decodeURIComponent(m[2]));
+}
+function thQueue(kid, n) {
+  const k = kid + ':' + n; if (THDONE.has(k) || THQ.some(x => x[2] === k)) return;
+  THQ.push([kid, n, k]); thRun();
+}
+function thScan() {  // картки з фоном-картинкою не мають onerror: перевіряємо, чи є кадр
+  document.querySelectorAll('.thi[style*="/thumb/"]:not([data-ck])').forEach(el => {
+    el.dataset.ck = '1'; const m = /url\(["']?([^"')]+)/.exec(el.getAttribute('style') || ''); if (!m) return;
+    const im = new Image(); im.onerror = () => { const mm = /\/thumb\/([^/?]+)\/([^?]+)/.exec(m[1]); if (mm) thQueue(mm[1], decodeURIComponent(mm[2])); }; im.src = m[1].replace(/&amp;/g, '&');
+  });
+}
+function thRun() {
+  if (THBUSY || !THQ.length) return;
+  const net = S.net && S.net.state;
+  if (S.cur || document.hidden || net === 'offline' || (net === 'cell' && !S.set.mobile_download)) { clearTimeout(THT); THT = setTimeout(thRun, 6000); return; }
+  const [kid, n, k] = THQ.shift(); THBUSY = true;
+  thGen(kid, n).then(ok => { if (ok) { THG[k] = Date.now(); try { render(); } catch (e) {} } }).catch(() => {}).finally(() => { THDONE.add(k); THBUSY = false; setTimeout(thRun, 500); });
+}
+async function thGen(kid, n) {
+  const it = item(kid); if (!it) return false;
+  const ps = psGet(kid), dub = (ps && ps.dub) || '';
+  const s = await api(`/api/stream?id=${kid}&n=${encodeURIComponent(n)}&q=360p&dub=${encodeURIComponent(dub)}&force=0`);
+  if (!s || !s.url) return false;
+  const v = document.createElement('video'); v.muted = true; v.defaultMuted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto';
+  v.style.cssText = 'position:fixed;left:-99px;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+  const wait = (ev, ms) => new Promise((res, rej) => { const t = setTimeout(() => { v.removeEventListener(ev, h); rej(new Error(ev)); }, ms), h = () => { clearTimeout(t); res(); }; v.addEventListener(ev, h, {once: true}); v.addEventListener('error', () => { clearTimeout(t); rej(new Error('err')); }, {once: true}); });
+  document.body.appendChild(v);
+  try {
+    v.src = s.url; v.load(); await wait('loadedmetadata', 25000);
+    const d = v.duration, fr = 0.28 + (parseInt(n, 10) || 0) % 6 * 0.06;
+    const grab = async (t) => {
+      v.currentTime = t; await wait('seeked', 20000);
+      if (v.readyState < 2) await wait('loadeddata', 8000);
+      await new Promise(r => requestAnimationFrame(() => setTimeout(r, 120)));
+      const w = 480, h = Math.max(2, Math.round(w * (v.videoHeight || 270) / (v.videoWidth || 480))), c = document.createElement('canvas'); c.width = w; c.height = h;
+      const x = c.getContext('2d'); x.drawImage(v, 0, 0, w, h);
+      const px = x.getImageData(0, 0, w, h).data; let sum = 0, cnt = 0; for (let i = 0; i < px.length; i += 4 * 97) { sum += px[i] + px[i + 1] + px[i + 2]; cnt++; }
+      return {c, dark: sum / (cnt * 3) < 10};
+    };
+    const base = isFinite(d) && d > 40 ? d * fr : 8;
+    let r = await grab(base);
+    if (r.dark) r = await grab(isFinite(d) && d > 40 ? Math.min(d - 5, base + d * 0.12) : 20);  // чорний кадр (перехід) — беремо інше місце
+    if (r.dark) return false;
+    const blob = await new Promise(res => r.c.toBlob(res, 'image/jpeg', 0.72));
+    if (!blob) return false;
+    const resp = await fetch(`/api/thumb_put?id=${encodeURIComponent(kid)}&n=${encodeURIComponent(n)}`, {method: 'POST', body: blob, headers: {'Content-Type': 'image/jpeg'}});
+    return resp.ok;
+  } catch (e) { try { dbgAdd('warn', 'обкладинка серії ' + n + ': ' + (e && e.message || e), 'js'); } catch (er) {} return false; }
+  finally { try { v.removeAttribute('src'); v.load(); } catch (e) {} v.remove(); }
+}
 function thv(it) {  // ключ кешу обкладинок серій: інший сайт/озвучка = інші картинки (інакше браузер і наш кеш віддають старі)
   const d = (it.dubs || []).find(x => x.active), t = (it.url || '') + '|' + (d ? d.name : '');
   let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
@@ -16458,7 +16659,7 @@ function epCardHTML(it, e, i) {
     ? `<span class="tag dl">${ico('download')}${esc([e.q, e.size ? fmtSize(e.size) : ''].filter(Boolean).join(' · ') || 'скачано')}</span>`
     : (epJob(it.id, e.n) ? `<span class="tag dl">${ico('download')}${esc(epJobTxt(epJob(it.id, e.n)))}</span>` : `<span class="tag">${ico('cloud')}онлайн${e.qs && e.qs.length ? ' · до ' + esc(e.qs[0]) : ''}</span>`);
   const tk = it.id + '|' + e.n + '|' + (e.downloaded ? 1 : 0) + '|' + thv(it);
-  const img = e.th ? `<img loading="lazy" class="${S.set.blur_thumbs ? 'bl' : ''}${S.thOk.has(tk) ? ' ld' : ''}" data-k="${esc(tk)}" alt="" src="/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}&s=${thv(it)}" onload="thOk(this)" onerror="this.remove()">` : '';
+  const img = e.th ? `<img loading="lazy" class="${S.set.blur_thumbs ? 'bl' : ''}${S.thOk.has(tk) ? ' ld' : ''}" data-k="${esc(tk)}" alt="" src="/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}&s=${thv(it)}${thg(it, e)}" onload="thOk(this)" onerror="thMiss(this)">` : '';
   return `<div class="ec${ENTER ? ' enter' : ''}${sel ? ' sel' : ''}${e.watched ? ' w' : ''}" data-n="${esc(e.n)}" style="--i:${Math.min(i || 0, 12)}">
     <div class="th" data-act="${sm ? 'sel' : 'play'}">${img}
       <span class="num">${esc(e.n)}</span>
@@ -16476,7 +16677,7 @@ function epMode() { return S.epView === 'cards' && !S.set.old_cards ? 'list' : S
 function epRmHTML(it, e, i) {  // «блоки як у пульті» + значки: переглянуто / скачано, якість і розмір текстом
   const PR = pdRm(it.id, e.n, S.selMode);
   const sel = S.sel.has(String(e.n)), sm = S.selMode, dl = !!e.downloaded;
-  const thi = e.th ? `<div class="thi${S.set.blur_thumbs ? ' bl' : ''}" style="background-image:url('/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${dl ? 1 : 0}&s=${thv(it)}')"></div>` : '';
+  const thi = e.th ? `<div class="thi${S.set.blur_thumbs ? ' bl' : ''}" style="background-image:url('/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${dl ? 1 : 0}&s=${thv(it)}${thg(it, e)}')"></div>` : '';
   const jb = !dl ? epJob(it.id, e.n) : null;
   const qt = PR.short === 2 ? '' : dl ? [e.q, e.size ? fmtSize(e.size) : ''].filter(Boolean).join(' · ') : jb ? epJobTxt(jb) : ('онлайн' + (!PR.short && e.qs && e.qs.length ? ' · до ' + e.qs[0] : ''));
   return `<div class="rme erm${ENTER ? ' enter' : ''}${sel ? ' sel' : ''}${e.watched ? ' w' : ''}" data-n="${esc(e.n)}" style="--i:${Math.min(i || 0, 12)}">
@@ -19281,7 +19482,7 @@ function npPoster() {
   const {it, e, n} = c, mode = npCover();
   try {
     if (mode === 'last' && NPF.id === it.id && NPF.n === n && NPF.v) return new URL(`/npframe?v=${NPF.v}`, location.href).href;
-    if (mode !== 'anime' && e && e.th) return new URL(`/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}&s=${thv(it)}`, location.href).href;
+    if (mode !== 'anime' && e && e.th) return new URL(`/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}&s=${thv(it)}${thg(it, e)}`, location.href).href;
     if (it.meta && it.meta.poster) return new URL(it.meta.poster, location.href).href;
   } catch (er) {}
   return '';
@@ -20459,7 +20660,7 @@ function rmEps() {
   return rg.chips + (it.episodes || []).map((e, i) => {
     if (i < rg.from || i >= rg.to) return '';
     const cur = st.id === it.id && String(st.ep) === String(e.n), pend = S.rm.pend && S.rm.pend.kid === it.id && String(S.rm.pend.n) === String(e.n);
-    const thi = e.th ? `<div class="thi${S.set.blur_thumbs ? ' bl' : ''}" style="background-image:url('/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}&s=${thv(it)}')"></div>` : '';  // немає обкладинки серії — порожній фон
+    const thi = e.th ? `<div class="thi${S.set.blur_thumbs ? ' bl' : ''}" style="background-image:url('/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}&s=${thv(it)}${thg(it, e)}')"></div>` : '';  // немає обкладинки серії — порожній фон
     return `<button class="rme${cur ? ' cur' : ''}${e.watched ? ' w' : ''}${pend ? ' pend' : ''}" data-act="rmep" data-n="${esc(e.n)}" style="--i:${Math.min(i, 10)}"><div class="th">${thi}<span class="num">${esc(e.n)}</span>${cur ? `<span class="eq">${ico('play')} Грає</span>` : pend ? `<span class="eq">${ico('spinner')}</span>` : ''}${e.new ? '<span class="nw">нова</span>' : ''}${e.pos > 5 && !e.watched ? `<span class="rs">${ico('clock')}${fmtT(e.pos)}</span>` : ''}</div><div class="n">Серія ${esc(e.n)}${e.watched ? `<span class="wk" title="Переглянуто">${ico('eye')}</span>` : ''}</div>${e.title ? `<div class="tt">${esc(e.title)}</div>` : ''}${dd && String(e.n) in dd ? `<div class="rdl" title="Скачано на «${esc(RC.name || '')}»">${ico('download')}${esc(dd[String(e.n)] || 'скачано')}</div>` : ''}</button>`;
   }).join('');
 }
@@ -21132,7 +21333,7 @@ Object.assign(ICONS, {
 });
 const DBG_FLT = {all: () => true, js: e => e.s === 'js', py: e => e.s === 'py', err: e => e.lv === 'err' || e.lv === 'warn'};
 const DBGX = {net: [], pend: new Map(), nid: 0, touch: [], tc: {}, live: false, lt: [], hbMax: 0, watch: new Map(), undos: {}, undoCode: {}, booted: false};
-const DBG_QK = ['snap', 'touch', 'layers', 'net', 'stacks', 'req', 'slow', 'locks', 'patch list', 'heal', 'reload-ui', 'info', 'help', 'clear'];
+const DBG_QK = ['players', 'thumb', 'snap', 'touch', 'layers', 'net', 'stacks', 'req', 'slow', 'locks', 'patch list', 'heal', 'reload-ui', 'info', 'help', 'clear'];
 function dbgOn() { try { return !!(S && S.set && S.set.dbg); } catch (e) { return false; } }
 const dbgWide = () => innerWidth >= 700;
 function dbgSel(e) {
