@@ -5775,6 +5775,47 @@ def _thumb_from_stream(url, hdrs, path, frac=0.38):
     _rm(tmp)
 
 
+def _thumb_direct(url, hdrs, path, ss):
+  """Запасний шлях: ffmpeg сам читає потік (fMP4-HLS, mp4 з moov у кінці, DASH — де «один сегмент через requests» не працює)."""
+  if not shutil.which('ffmpeg'):
+    return False
+  h = {**HEADERS, **(hdrs or {})}
+  hs = ''.join('%s: %s\r\n' % (k, v) for k, v in h.items() if k.lower() in ('user-agent', 'referer', 'origin', 'cookie', 'authorization', 'x-requested-with'))
+  try:
+    subprocess.run(['ffmpeg', '-y', '-nostdin', '-loglevel', 'error', '-headers', hs, '-rw_timeout', '15000000', '-ss', str(ss), '-i', url,
+                    '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '4', path], capture_output=True, timeout=45)
+  except Exception:
+    pass
+  if os.path.exists(path) and os.path.getsize(path) > 0:
+    return True
+  _rm(path)
+  return False
+
+
+def _thumb_any(kid, e, n, path):
+  """Кадр для серій, де плеєр не дає готових прев'ю (не Kodik): пробуємо кілька якостей і два способи."""
+  ep = _get_ep(kid, e, n)
+  links = ep.get('links') or {}
+  order = sorted((q for q in links if qnum(q)), key=qnum)  # від найнижчої: швидше
+  if not order:
+    order = list(links)
+  fr = 0.28 + (int(float(n)) % 6) * 0.06
+  tried = 0
+  for q in order[:3]:
+    url = links[q]
+    hdrs = (ep.get('hdrs') or {}).get(q) or ep.get('headers') or {}
+    tried += 1
+    if _thumb_from_stream(url, hdrs, path, fr) or _thumb_direct(url, hdrs, path, 90 + (int(float(n)) % 7) * 55):
+      if _thumb_dup(kid, e.get('dubbing'), n, path):
+        _rm(path)
+        if not (_thumb_from_stream(url, hdrs, path, min(0.9, fr + 0.23)) or _thumb_direct(url, hdrs, path, 400 + (int(float(n)) % 5) * 70)):
+          _rm(path)
+      if os.path.exists(path) and os.path.getsize(path) > 0:
+        return True
+  dbg_log('warn', 'обкладинка серії %s: не вдалось дістати кадр (спроб %d, плеєр %s)' % (n, tried, ','.join(sorted({str(v) for v in (ep.get('players') or {}).values()})) or '?'))
+  return False
+
+
 def api_thumb(kid, n):
   """Шлях до скріншота серії: кеш → картинка з сайту → кадр із завантаженого файлу (ffmpeg). Інакше None."""
   key, e = _find(kid)
@@ -5840,16 +5881,8 @@ def api_thumb(kid, n):
                 return path
             except Exception:
               pass
-          q, url, hdrs, player = ep_choice(ep, '360p')
-          if url and shutil.which('ffmpeg'):
-            fr = 0.28 + (int(float(n)) % 6) * 0.06
-            if _thumb_from_stream(url, hdrs, path, fr):
-              if _thumb_dup(kid, dub, n, path):  # такий самий кадр уже в іншої серії — беремо інше місце
-                _rm(path)
-                if not _thumb_from_stream(url, hdrs, path, min(0.9, fr + 0.23)):
-                  _rm(path)
-              if os.path.exists(path) and os.path.getsize(path) > 0:
-                return path
+          if shutil.which('ffmpeg') and _thumb_any(kid, e, n, path):
+            return path
         except Exception:
           pass
       _THUMB_FAIL[(kid, dub, n)] = time.time()
