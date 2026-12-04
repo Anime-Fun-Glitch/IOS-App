@@ -6662,6 +6662,26 @@ def _fresh_next(nx, cur, fin=None, total=None):
     return nx
 
 
+def _keep_due_next(old, new, cur, fin=None):
+  """Таймер на сайті міг зникнути, коли час уже настав, а серії ще нема: лишаємо старий (покаже «сьогодні»), доки не мине доба.
+  Якщо сайт оновив таймер (новий час) — береться новий, це робить сама перевірка."""
+  try:
+    if new or fin or not isinstance(old, dict) or not old.get('ts'):
+      return new
+    mx = max(cur) if cur else 0
+    ep = old.get('ep')
+    try:
+      if ep is not None and float(ep) <= mx:
+        return new  # серія вже вийшла — таймер справді застарів
+    except (TypeError, ValueError):
+      pass
+    if time.time() - float(old['ts']) < 86400:
+      return old
+  except Exception:
+    pass
+  return new
+
+
 def api_check(kid, bg=False, quiet=False):
   if net_state()['state'] == 'offline':
     raise ValueError('Немає інтернету.')
@@ -6703,7 +6723,7 @@ def api_check(kid, bg=False, quiet=False):
     _note_eps(e, e.get('dubbing'), eps)
     e['poster_v'] = POSTER_VER
     if isinstance(e.get('meta'), dict):
-      e['meta']['next'] = _fresh_next(info['meta'].get('next'), cur, info['meta'].get('fin'), info['meta'].get('eps_total'))  # застарілий таймер прибираємо / переносимо на наступну серію
+      e['meta']['next'] = _keep_due_next(e['meta'].get('next'), _fresh_next(info['meta'].get('next'), cur, info['meta'].get('fin'), info['meta'].get('eps_total')), cur, info['meta'].get('fin'))  # застарілий таймер прибираємо / переносимо на наступну серію
       e['meta']['fin'] = info['meta'].get('fin')  # «вийшло повністю» — лише поки сайт так каже
       e['meta']['eps_total'] = info['meta'].get('eps_total')
   lib_save()
@@ -8352,6 +8372,23 @@ def _seg_wait(url, tmo=30):
   return None
 
 
+def _seg_get(url, hdrs):
+  """Сегмент із кешу; якщо його качає читання наперед — чекаємо; якщо ні — качаємо самі й кладемо в кеш (перемотка назад тоді безкоштовна)."""
+  with SEG_LOCK:
+    hit = SEG_CACHE.get(url)
+    if hit:
+      SEG_CACHE.move_to_end(url)
+      return hit
+    busy = url in SEG_INFLIGHT
+  if busy:
+    hit = _seg_wait(url)
+    if hit:
+      return hit
+  _seg_fetch(url, hdrs)
+  with SEG_LOCK:
+    return SEG_CACHE.get(url)
+
+
 def _seg_fetch(url, hdrs):
   with SEG_LOCK:
     if url in SEG_CACHE or url in SEG_INFLIGHT:
@@ -9237,16 +9274,23 @@ class Handler(BaseHTTPRequestHandler):
     url = _b64d(parts[3].rsplit('.m3u8', 1)[0] if parts[3].endswith('.m3u8') else parts[3])
     hdrs = {**HEADERS, **st['headers']}
     rng = self.headers.get('Range')
-    if not rng:
-      with SEG_LOCK:
-        hit = SEG_CACHE.get(url)
-        busy = url in SEG_INFLIGHT
-      if not hit and busy:
-        hit = _seg_wait(url)
+    if url in st['next']:  # сегмент HLS: завжди віддаємо з кешу (Range теж) — CDN AniLiberty на кожен сегмент дає 302 на випадковий вузол (+0.3–0.7 с), повторювати це не можна
+      hit = _seg_get(url, st['headers'])
       if hit:
-        self._bytes(hit[0], hit[1], extra={'Cache-Control': 'max-age=600'})
+        data, ct = hit
         _prefetch(st['next'].get(url, []), st['headers'])
-        return
+        m = re.match(r'bytes=(\d*)-(\d*)$', (rng or '').strip())
+        if m and (m.group(1) or m.group(2)):
+          n = len(data)
+          if m.group(1):
+            a = int(m.group(1)); b = int(m.group(2)) if m.group(2) else n - 1
+          else:
+            a = max(0, n - int(m.group(2))); b = n - 1
+          b = min(b, n - 1)
+          if a > b:
+            return self._bytes(b'', ct, code=416, extra={'Content-Range': 'bytes */%d' % n})
+          return self._bytes(data[a:b + 1], ct, code=206, extra={'Content-Range': 'bytes %d-%d/%d' % (a, b, n), 'Accept-Ranges': 'bytes', 'Cache-Control': 'max-age=600'})
+        return self._bytes(data, ct, extra={'Cache-Control': 'max-age=600', 'Accept-Ranges': 'bytes'})
     if rng:
       hdrs['Range'] = rng
     r = _up_get(url, hdrs, stream=True)
@@ -9256,11 +9300,6 @@ class Handler(BaseHTTPRequestHandler):
       text = r.content.decode('utf8', 'replace')
       data = _rewrite_playlist(text, url, parts[2]).encode('utf8')
       return self._bytes(data, 'application/vnd.apple.mpegurl', extra={'Cache-Control': 'no-store'})
-    if not rng and r.status_code == 200 and url in st['next']:
-      data = r.content
-      self._bytes(data, _seg_type(url, ctype), extra={'Cache-Control': 'max-age=600'})
-      _prefetch(st['next'].get(url, []), st['headers'])
-      return
     self.send_response(r.status_code if r.status_code in (200, 206) else 502)
     self.send_header('Content-Type', _seg_type(url, ctype))
     self.send_header('Accept-Ranges', 'bytes')
@@ -10733,7 +10772,11 @@ def _sync_apply_one(st, k, r):
         if v['next']:
           m['next'] = v['next']
         else:
-          m.pop('next', None)
+          nk = _keep_due_next(m.get('next'), None, sorted(e.get('known') or []), m.get('fin'))
+          if nk:
+            m['next'] = nk
+          else:
+            m.pop('next', None)
       if m != m0:
         e['meta'] = m
         changed_ = True
@@ -13128,6 +13171,7 @@ body.pl #root *,body.pl #tabs *{animation:none!important;transition:none!importa
 .btn.sm .i{width:15px;height:15px}
 .err .i{vertical-align:-.25em;margin-right:4px}
 @keyframes sp{to{transform:rotate(360deg)}}
+@keyframes spin{to{transform:rotate(360deg)}}
 
 /* ---------- сітка ---------- */
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;padding:14px}
@@ -13167,7 +13211,7 @@ body.pl #root *,body.pl #tabs *{animation:none!important;transition:none!importa
 .btn.dng{background:#3a1d24;color:var(--err)}
 .btn.sm{padding:8px 12px;font-size:13px;border-radius:11px}
 .btn:disabled{opacity:.5}
-.ib.busy,.btn.busy{cursor:progress;opacity:.75}.ib.busy .i,.btn.busy .i{animation:spin 1s linear infinite}
+.ib.busy,.btn.busy{cursor:progress;opacity:.75}.ib.busy .i,.btn.busy .i{animation:spin .9s linear infinite;transform-origin:50% 50%}
 .desc{padding:2px 16px 0;margin-bottom:8px;color:#c9ccdb;font-size:14.5px;white-space:pre-line}
 .desc.cl{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
 .hero .pic{cursor:zoom-in}
@@ -13922,6 +13966,7 @@ html[data-pc] .eprng{scrollbar-width:auto;scrollbar-color:auto}html[data-pc] .ep
   .grid.c3{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
 }
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+@media (prefers-reduced-motion:reduce){.ib.busy .i,.btn.busy .i{animation-duration:1.2s!important;animation-iteration-count:infinite!important}}  /* індикатор оновлення має крутитись і при «Зменшенні руху» — це не декор, а статус */
 .card .cd{white-space:nowrap;margin:0 0 5px;padding:2px 8px;border-radius:8px;font-size:11px;background:#000a;backdrop-filter:blur(4px)}
 .card .cd .i{width:12px;height:12px}
 .card.hidet .ct .t{display:none}
@@ -13975,6 +14020,11 @@ body{min-height:100vh;min-height:100dvh;-webkit-touch-callout:none}
 /* виділення тексту лише там, де це має сенс (опис, поля вводу, логи); у решті інтерфейсу довге натискання нічого не виділяє */
 body,body *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 input,textarea,[contenteditable],.desc,.desc *,pre,pre *,code,.sel-ok,.sel-ok *{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default!important}
+.hero h2,.hero h2 *,.hero .orig,.hero .meta,.hero .chips,.hero .chips *,.hero .cd,.hero .cd *{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default!important}
+#root.detail .hero .row{-webkit-touch-callout:default}
+.hero .pic,.hero .pic *,.hero .bg,img,.ep *,.ec *,.erm *,.epgrid *{-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important;-webkit-user-drag:none}
+img::selection,.hero .pic::selection,.hero .bg::selection{background:transparent}
+body.thz .hero h2,body.thz .hero .meta,body.thz .hero .orig,body.thz .hero .chips,body.thz .hero .chips *,body.armed .hero h2,body.pressing .hero h2,body.dragging .hero h2{-webkit-user-select:none!important;user-select:none!important}
 body.thz .desc,body.thz .desc *,body.armed .desc,body.armed .desc *,body.pressing .desc,body.pressing .desc *,body.dragging .desc,body.dragging .desc *{-webkit-user-select:none!important;user-select:none!important}
 button,a,.card,.ep,.dchip,#tabs a{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 input,select,textarea{font-size:16px}
@@ -14944,6 +14994,22 @@ async function waitTask(tid, limitMs) {
   }
 }
 function morphInto(root, html) { const t = document.createElement('template'); t.innerHTML = html; morphKids(root, t.content); }
+let DESCFULL = '';
+function descFit() {  // згорнутий опис: у DOM лишається лише видимий текст, тож виділення не захоплює приховане
+  const el = document.querySelector('.desc[data-fit]'); if (!el) return;
+  try {
+    const it = item(route().id), full = ((it && it.meta && it.meta.description) || '').trim() || el.textContent;
+    el.textContent = full; el.classList.remove('cl');
+    const lh = parseFloat(getComputedStyle(el).lineHeight) || 20, lim = lh * 4 + 2;
+    if (el.offsetHeight > lim) {
+      let lo = 0, hi = full.length;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; el.textContent = full.slice(0, mid).trimEnd() + '…'; if (el.offsetHeight <= lim) lo = mid; else hi = mid - 1; }
+      el.textContent = full.slice(0, lo).trimEnd() + '…';
+    }
+    el.classList.add('cl');
+  } catch (e) {}
+}
+window.addEventListener('resize', () => { if (document.querySelector('.desc[data-fit]')) descFit(); });
 function render() {
   document.documentElement.classList.toggle('nosb', S.set.show_scrollbar !== true);
   if (PC_APP && window.__curApply) window.__curApply();
@@ -14970,6 +15036,7 @@ function render() {
   const keepY = (!ENTER && S.lastRender === rkey) ? window.scrollY : -1;  // та сама сторінка перемальовується (напр. «Пам'ять» під час збереження) — не стрибаємо вгору
   if (!ENTER && S.lastRender === rkey && (r.name === 'detail' || r.name === 'home' || r.name === 'group' || r.name === 'new' || r.name === 'search') && root.firstChild) { try { morphInto(root, html); } catch (e) { root.innerHTML = html; } }
   else root.innerHTML = html;
+  descFit();
   if (keepY > 0 && Math.abs(window.scrollY - keepY) > 1) window.scrollTo(0, keepY);
   const rchg = S.lastRender !== rkey;
   S.lastRender = rkey;
@@ -15043,9 +15110,10 @@ function countdownHTML(nx) {
 }
 const CDCHK = {};  // kid -> час останньої автоперевірки «вийшла?»
 function cdAutoCheck(el, diff) {  // таймер дійшов до нуля: самі питаємо сайт (як кнопка «Нові»), щоб з'явилась серія й новий таймер
-  if (diff > -20000 || diff < -6 * 3600000 || document.hidden) return;
+  return;  // окремих запитів після нуля немає: таймер оновлюється разом із плановим оновленням інфи про сайт (auto_check_hours)
+  if (diff > -20000 || diff < -24 * 3600000 || document.hidden) return;
   const card = el.closest('[data-id]'), r = route(), kid = (card && card.dataset.id) || (r.name === 'detail' ? r.id : '');
-  if (!kid || !item(kid) || Date.now() - (CDCHK[kid] || 0) < 150000 || (S.net && S.net.state === 'offline')) return;
+  if (!kid || !item(kid) || Date.now() - (CDCHK[kid] || 0) < (diff < -3 * 3600000 ? 1200000 : 150000) || (S.net && S.net.state === 'offline')) return;
   CDCHK[kid] = Date.now();
   api('/api/check', {id: kid}).then(async j => { await loadLib(); if (j && j.new && j.new.length) toastNewEps([{kid, title: (item(kid) || {}).title, new: j.new}], l => 'Вийшла нова серія: ' + l[0].new.join(', ')); }).catch(() => {});
 }
@@ -15058,7 +15126,7 @@ function tickCd() {
     let txt, cls = 'cd';
     if (diff <= 0) {
       cls += ' due';
-      txt = el.dataset.date === '1' && diff > -86400000 ? `${ep} • сьогодні` : cmp ? `${ep} • вийшла?` : `${ep} • має вийти — натисніть «Нові»`;
+      txt = diff > -86400000 ? `${ep} • сьогодні` : cmp ? `${ep} • вийшла?` : `${ep} • має вийти — натисніть «Нові»`;
     } else {
       const t = Math.floor(diff / 1000), d = Math.floor(t / 86400), h = Math.floor(t % 86400 / 3600), m = Math.floor(t % 3600 / 60), sec = t % 60;
       const p2 = n => String(n).padStart(2, '0');
@@ -15817,7 +15885,7 @@ function homeHTML() {
   ${S.reorder ? `<div class="bar"><h1>Редагування</h1>${layBtns()}<button class="btn pri sm" data-act="reorder">${ico('check')} Готово</button></div>
   <p style="margin:0 16px 4px;color:var(--mu);font-size:13px">Торкайтесь карток, щоб вибрати кілька. Утримайте й перетягніть — змінити порядок; потримайте картку над серединою іншої — згрупувати (вибрані поїдуть разом; другим пальцем можна додати ще й гортати). Правий кут — «переглянуті», лівий — видалити з бібліотеки. Або користуйтесь стрілками.</p>` : `<div class="bar"><h1>Мої аніме</h1>${netHTML()}
     <button class="ib" data-act="notifs" data-lp="bellall" aria-label="Повідомлення">${ico('bell')}${S.notifs.unread ? `<span class="dot">${S.notifs.unread > 99 ? '99+' : S.notifs.unread}</span>` : ''}</button>
-    <button class="ib${acBusy() ? ' busy' : ''}" data-act="checkall" aria-label="Перевірити нові серії" ${S.checking ? 'disabled aria-busy="true"' : ''}>${ico(acBusy() ? 'spinner' : 'refresh')}</button>
+    <button class="ib${acBusy() ? ' busy' : ''}" data-act="checkall" aria-label="Перевірити нові серії" ${S.checking ? 'disabled aria-busy="true"' : ''}>${ico('refresh')}</button>
     <button class="ib" data-act="jobs" aria-label="Завантаження">${ico('download')}${dlBadge ? `<span class="dot">${dlBadge}</span>` : ''}</button>
   </div>`}
   ${hdr2(homeTabsHTML())}
@@ -16100,10 +16168,10 @@ function detailHTML(id) {
   <div class="acts">
     <button class="btn pri" data-act="playnext" ${nx || it.episodes.length ? '' : 'disabled'}>${ico('play')} ${nx ? (nx.pos > 5 ? 'Продовжити · серія ' + esc(nx.n) : 'Дивитись · серія ' + esc(nx.n)) : 'Дивитись спочатку'}</button>
     ${tmp && it.preview_of && item(it.preview_of) ? `<button class="btn ok" data-act="openlib" data-id="${esc(it.preview_of)}">${ico('book')} Відкрити в бібліотеці</button>` : tmp ? `<button class="btn ok" data-act="keep" data-lp="gpick" data-cx="tmp" data-m="lib" ${S.busy.has('keep') ? 'disabled' : ''}>${ico('plus')} В бібліотеку</button><button class="btn" data-act="keepseen" data-lp="gpick" data-cx="tmp" data-m="seen" ${S.busy.has('keep') ? 'disabled' : ''}>${ico('check')} Переглянуте</button>`
-          : `<button class="btn${spinning ? ' busy' : ''}" data-act="check" ${checking ? 'disabled aria-busy="true"' : ''}>${ico(spinning ? 'spinner' : 'refresh')} Нові</button>`}
+          : `<button class="btn${spinning ? ' busy' : ''}" data-act="check" ${checking ? 'disabled aria-busy="true"' : ''}>${ico('refresh')} Нові</button>`}
     <button class="btn" data-act="site" data-id="${it.id}" aria-label="Відкрити сайт (подвійний тап — скопіювати посилання)">${ico('globe')}</button>
   </div>
-  ${desc ? `<div class="desc ${S.descOpen ? '' : 'cl'}">${esc(desc)}</div>${desc.length > 220 ? `<button class="more" data-act="more">${S.descOpen ? 'Згорнути' : 'Читати далі'}</button>` : ''}` : ''}
+  ${desc ? `<div class="desc ${S.descOpen ? '' : 'cl'}"${S.descOpen ? '' : ' data-fit="1"'}>${esc(desc)}</div>${desc.length > 220 ? `<button class="more" data-act="more">${S.descOpen ? 'Згорнути' : 'Читати далі'}</button>` : ''}` : ''}
   </div><div class="dsplit" aria-label="Змінити ширину"></div><div class="dr">
   ${tabsHTML}
   ${onEps ? `<div class="tools">
