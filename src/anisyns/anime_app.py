@@ -5847,9 +5847,21 @@ def _thumb_direct(url, hdrs, path, ss):
   return False
 
 
-def _thumb_any(kid, e, n, path):
+def _get_ep_cached(kid, e, n, dub=None):
+  """Серія з УЖЕ готовими посиланнями плеєра — без жодного запиту в мережу. Обкладинки не мають права самі
+  смикати API плеєрів (CVH вішає 403/429 на IP, і тоді не працює навіть перегляд)."""
+  dub = e.get('dubbing') if dub is None else dub
+  c = INFO_CACHE.get((kid, dub))
+  if not c or time.time() - c[0] > 1500:
+    return None
+  ep = c[1].get(n)
+  if ep and ep.get('links') and time.time() - ep.get('_res_t', 0) < 1500:
+    return ep
+  return None
+
+
+def _thumb_any(kid, e, n, path, ep):
   """Кадр для серій, де плеєр не дає готових прев'ю (не Kodik): пробуємо кілька якостей і два способи."""
-  ep = _get_ep(kid, e, n)
   links = ep.get('links') or {}
   order = sorted((q for q in links if qnum(q)), key=qnum)  # від найнижчої: швидше
   if not order:
@@ -5940,7 +5952,9 @@ def api_thumb(kid, n):
       st_ = net_state()['state']
       if st_ != 'offline' and not (st_ == 'cell' and not SETTINGS['mobile_download']):
         try:
-          ep = _get_ep(kid, e, n)
+          ep = _get_ep_cached(kid, e, n)
+          if not ep:
+            return None  # посилання ще не отримані (серію не відкривали) — мережу заради обкладинки не чіпаємо
           th = ep.get('thumbs') or []
           if th:  # готовий кадр із плеєра (Kodik) — найдешевший варіант
             try:
@@ -5964,7 +5978,7 @@ def api_thumb(kid, n):
               pass
           if not shutil.which('ffmpeg'):
             dbg_log('warn', 'обкладинка серії %s: ffmpeg не знайдено — кадр зі стріму зробити неможливо' % n)
-          elif _thumb_any(kid, e, n, path):
+          elif _thumb_any(kid, e, n, path, ep):
             return path
         except Exception as ex:
           dbg_log('warn', 'обкладинка серії %s: помилка %s: %s' % (n, type(ex).__name__, ex))
@@ -16601,6 +16615,8 @@ function thMiss(img) {  // сервер не зміг дати кадр (ffmpeg 
 }
 function thQueue(kid, n) {
   const k = kid + ':' + n; if (THDONE.has(k) || THQ.some(x => x[2] === k)) return;
+  const it0 = item(kid), ep0 = it0 && it0.episodes.find(x => String(x.n) === String(n));
+  if (!ep0 || !ep0.downloaded) return;  // онлайн-серії НЕ чіпаємо: запит посилань на кожну серію ламав плеєри (CVH → 403/429). Кадр для них береться під час перегляду
   THQ.push([kid, n, k]); thRun();
 }
 function thScan() {  // картки з фоном-картинкою не мають onerror: перевіряємо, чи є кадр
@@ -16620,7 +16636,7 @@ async function thGen(kid, n) {
   const it = item(kid); if (!it) return false;
   const ps = psGet(kid), dub = (ps && ps.dub) || '';
   const s = await api(`/api/stream?id=${kid}&n=${encodeURIComponent(n)}&q=360p&dub=${encodeURIComponent(dub)}&force=0`);
-  if (!s || !s.url) return false;
+  if (!s || !s.url || s.type !== 'file') return false;
   const v = document.createElement('video'); v.muted = true; v.defaultMuted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto';
   v.style.cssText = 'position:fixed;left:-99px;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
   const wait = (ev, ms) => new Promise((res, rej) => { const t = setTimeout(() => { v.removeEventListener(ev, h); rej(new Error(ev)); }, ms), h = () => { clearTimeout(t); res(); }; v.addEventListener(ev, h, {once: true}); v.addEventListener('error', () => { clearTimeout(t); rej(new Error('err')); }, {once: true}); });
@@ -19384,6 +19400,22 @@ V.addEventListener('seeking', () => {
   for (const k of ['opening', 'ending']) { const w = win(k); if (w && ((t >= w[0] - 0.2 && t < w[1]) || (t < P.lastT && w[1] > a && w[0] < b))) skDone[k] = true; }
   P.sinceSeek = 0; P.lastT = t; nxCancel(); skSoft = null; skBack = null;  // ручна перемотка прибирає «Дивитись інтро/аутро»
 });
+/* кадр для обкладинки береться з відео, яке ВЖЕ грає (нуль додаткових запитів до плеєрів) */
+let THCAP = '';
+function thCapture(kid, n) {
+  const tok = kid + ':' + n; if (THCAP === tok || !S.cur || S.cur.id !== kid || String(S.cur.n) !== String(n)) return;
+  if (V.paused || V.seeking || V.readyState < 2 || !V.videoWidth || pipOn() || V.webkitDisplayingFullscreen) return;
+  THCAP = tok;
+  fetch(`/thumb/${encodeURIComponent(kid)}/${encodeURIComponent(n)}`, {cache: 'no-store'}).then(r => {
+    if (r.ok) return;
+    const w = 480, h = Math.max(2, Math.round(w * V.videoHeight / V.videoWidth)), c = document.createElement('canvas'); c.width = w; c.height = h;
+    const x = c.getContext('2d'); x.drawImage(V, 0, 0, w, h);
+    const px = x.getImageData(0, 0, w, h).data; let sum = 0, cnt = 0; for (let i = 0; i < px.length; i += 4 * 97) { sum += px[i] + px[i + 1] + px[i + 2]; cnt++; }
+    if (sum / (cnt * 3) < 10) { THCAP = ''; return; }  // чорний кадр — спробуємо пізніше
+    c.toBlob(b => { if (b) fetch(`/api/thumb_put?id=${encodeURIComponent(kid)}&n=${encodeURIComponent(n)}`, {method: 'POST', body: b, headers: {'Content-Type': 'image/jpeg'}}).then(rr => { if (rr.ok) THG[kid + ':' + n] = Date.now(); }).catch(() => {}); }, 'image/jpeg', 0.72);
+  }).catch(() => { THCAP = ''; });
+}
+setInterval(() => { if (S.cur && V.currentTime > 25 && V.currentTime < 600) thCapture(S.cur.id, S.cur.n); }, 5000);
 /* ---------- вартовий плеєра: застиглий кадр / час, невидима картинка після перемотки ---------- */
 const vfr = () => { try { const q = V.getVideoPlaybackQuality && V.getVideoPlaybackQuality(); if (q && q.totalVideoFrames >= 0) return q.totalVideoFrames - (q.droppedVideoFrames || 0) * 0; } catch (e) {} return typeof V.webkitDecodedFrameCount === 'number' ? V.webkitDecodedFrameCount : -1; };
 function seekNudge(why) {  // картинка лишилась на кадрі «до перемотки» — просимо декодер віддати кадр поточної позиції
