@@ -30,6 +30,7 @@ jobs:
             --icon pc/host/app.ico --version-file pc/version.txt \
             --collect-all requests --hidden-import PIL \
             --paths src/anisyns --hidden-import anime_app \
+            --add-data "src/anisyns/anime_app.py;srccopy" \
             --distpath pc/server-dist --workpath pc/build \
             pc/server_main.py
 
