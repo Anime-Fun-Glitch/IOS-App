@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urljoin, urlparse
@@ -1066,6 +1067,9 @@ def _rel_anilib(url, meta):
 
 def _fetch_episodes(url):
   """Повертає (назва, серії, тільки_одна_серія: bool, метадані)."""
+  _cid = site_info(url)['id']
+  if _cid in CUSTOM_SITES:
+    return custom_fetch(_cid, url)
   if '/catalog/item/' in urlparse(url).path:
     return _fetch_yummy(url)
   if _is_vost(url):
@@ -2334,6 +2338,9 @@ def site_info(url):
   for sid, name, keys in SITES:
     if any(k in host for k in keys):
       return {'id': sid, 'name': name}
+  for sid, cs in list(CUSTOM_SITES.items()):  # власні сайти (Налаштування → Сайти)
+    if any(h and (host == h or host.endswith('.' + h) or h in host) for h in cs.get('hosts', [])):
+      return {'id': sid, 'name': cs['name']}
   return {'id': 'other', 'name': host.split(':')[0].replace('www.', '') or 'Сайт'}
 
 
@@ -2665,7 +2672,7 @@ def _cvh_norm(x):
   return re.sub(r'\s+', ' ', str(x or '')).strip().lower()
 
 
-CVH_VARIANT = [0]  # який варіант запиту до /player/sv/video востаннє спрацював (тримаємо в пам'яті)
+CVH_VARIANT = [3]  # який варіант запиту до /player/sv/video востаннє спрацював (тримаємо в пам'яті)
 
 
 def cvh_links(iframe_url, referer):
@@ -3045,6 +3052,7 @@ def resolve_players(players, referer, base_skips=None, limits=(22, 2.5)):
 
   def one(pl):
     name, iframe = pl
+    t_one = time.time()
     try:
       pl_res = player_links(name, iframe, referer)
       if pl_res == 'kodik':
@@ -3054,10 +3062,12 @@ def resolve_players(players, referer, base_skips=None, limits=(22, 2.5)):
         links, h, sk, th = pl_res
         if not th and PL_POSTER.get(iframe):
           th = [PL_POSTER.pop(iframe)]
+      player_note(name, iframe, referer, bool(links), '' if links else 'плеєр не віддав посилань', t0=t_one)
       return name, links, (h, sk, th)
     except Cancelled:
       raise
     except Exception as ex:
+      player_note(name, iframe, referer, False, '%s: %s' % (type(ex).__name__, str(ex)[:300]), t0=t_one, tb=traceback.format_exc())
       PL_ERRS[name] = {'t': time.strftime('%H:%M:%S'), 'iframe': iframe[:300], 'err': str(ex)[:400]}
       dbg_log('warn', 'плеєр %s: %s: %s' % (name, type(ex).__name__, str(ex)[:260]))
       return name, None, str(ex)
@@ -4175,7 +4185,7 @@ def _search_vost(q):
   return []
 
 
-SEARCHERS = {'aniliberty': _search_aniliberty, 'yummyani': _search_yummy, 'animru': _search_animru, 'animevost': _search_vost}
+SEARCHERS = {'aniliberty': lambda q: _search_aniliberty(q), 'yummyani': lambda q: _search_yummy(q), 'animru': lambda q: _search_animru(q), 'animevost': lambda q: _search_vost(q)}  # лямбди: щоб підміна коду з «Сайтів» діяла одразу
 
 # ─── порівняння назв ───
 
@@ -4349,6 +4359,793 @@ def _site_order():
   return o + [s for s in SITE_IDS if s not in o]
 
 
+# ───────────────────────── Сайти: перемикачі, стан, перевірки ─────────────────────────
+# Налаштування: SETTINGS['site_cfg'] = {'yummyani': {'search': bool, 'news': bool, 'auto': bool}, 'player:cvh': {'auto': bool}}
+#               SETTINGS['site_chk'] = {'hours': N, 'notify': bool}
+SITE_DEFAULT = ('aniliberty', 'yummyani', 'animevost', 'animru')  # «типові» сайти; у наступному кроці з'являться власні
+PLAYERS_KNOWN = [  # (ключ, назва, опис)
+    ('kodik', 'Kodik', 'kodik_links — розбір сторінки плеєра й API'),
+    ('cvh', 'CVH (cdnvideohub)', 'cvh_links — плейлист + відео з токеном vt'),
+    ('alloha', 'Alloha', 'alloha_links — сторінка плеєра → /bnsi/movies'),
+    ('vk', 'VK / OK.ru', 'vk_links — відео VK та OK.ru'),
+    ('generic', 'Прямі / інші плеєри', 'generic_links — пошук прямих посилань на сторінці плеєра'),
+]
+PL_NAMES = {k: n for k, n, _ in PLAYERS_KNOWN}
+PL_DESC = {k: d for k, _, d in PLAYERS_KNOWN}
+SITE_PLAYERS_DEF = {'yummyani': ['kodik', 'cvh', 'alloha', 'vk'], 'aniliberty': ['generic'], 'animevost': ['generic'], 'animru': ['generic']}
+SITE_ST = {}      # 'site:<id>:search' | 'site:<id>:news' | 'player:<key>' → {'state','t','ms','msg','detail','src','n_ok','n_err'}
+PL_SITES = {}     # id сайту → [ключі плеєрів, які ми бачили на цьому сайті]
+PL_SAMPLE = {}    # ключ плеєра → {'iframe','referer','t'} — останній приклад, на якому плеєр працював (для перевірок)
+_SITES_LOCK = threading.RLock()
+_SITES_RUN = {}   # ключ → час початку перевірки (щоб не запускати двічі)
+
+
+def _sites_path():
+  return os.path.join(BASE_DIR, 'sites_state.json')
+
+
+def sites_state_load():
+  try:
+    with open(_sites_path(), encoding='utf8') as f:
+      d = json.load(f)
+    with _SITES_LOCK:
+      SITE_ST.update(d.get('st') or {})
+      PL_SITES.update(d.get('ps') or {})
+      PL_SAMPLE.update(d.get('sm') or {})
+  except Exception:
+    pass
+
+
+def sites_state_save():
+  try:
+    with _SITES_LOCK:
+      d = {'st': SITE_ST, 'ps': PL_SITES, 'sm': PL_SAMPLE}
+      txt = json.dumps(d, ensure_ascii=False)
+    tmp = _sites_path() + '.tmp'
+    with open(tmp, 'w', encoding='utf8') as f:
+      f.write(txt)
+    os.replace(tmp, _sites_path())
+  except Exception:
+    pass
+
+
+def site_cfg(key):
+  c = SETTINGS.get('site_cfg')
+  c = c.get(key) if isinstance(c, dict) else None
+  return c if isinstance(c, dict) else {}
+
+
+def site_on(sid, what):
+  """what: 'search' | 'news'. За замовчуванням усе ввімкнено."""
+  return site_cfg(sid).get(what, True) is not False
+
+
+def sites_active(what):
+  return [s for s in _site_order() if site_on(s, what) and (what != 'news' or s in BROWSERS) and (what != 'search' or s in SEARCHERS)]
+
+
+def player_key(name, iframe=''):
+  """Той самий розбір, що й у player_links: назва плеєра (або хост) → ключ."""
+  nl, host = (name or '').lower(), _host_of(iframe or '')
+  if 'kodik' in nl or 'kodik' in host:
+    return 'kodik'
+  if 'cvh' in nl or 'cdnvideohub' in host or 'cvh' in (iframe or '').lower():
+    return 'cvh'
+  if 'allo' in nl or 'aloha' in nl or re.search(r'(^|\.)(alloha\.[a-z]+|yani\.tv)$', host):
+    return 'alloha'
+  if nl in ('vk', 'vkvideo') or 'vk' in nl.split() or re.search(r'(^|\.)(vk\.(ru|com)|vkvideo\.ru|ok\.ru)$', host):
+    return 'vk'
+  return 'generic'
+
+
+def _st_set(key, state, ms=0, msg='', detail='', src='check'):
+  with _SITES_LOCK:
+    o = SITE_ST.get(key) or {}
+    n_ok, n_err = int(o.get('n_ok') or 0), int(o.get('n_err') or 0)
+    if state == 'ok':
+      n_ok += 1
+    elif state == 'err':
+      n_err += 1
+    new = {'state': state, 'prev': o.get('state') or 'unk', 't': round(time.time(), 1), 'ms': int(ms), 'msg': str(msg)[:300], 'detail': str(detail)[-3000:], 'src': src, 'n_ok': n_ok, 'n_err': n_err}
+    if state != 'ok' and o.get('t_ok'):
+      new['t_ok'] = o['t_ok']
+    if state == 'ok':
+      new['t_ok'] = new['t']
+    SITE_ST[key] = new
+  return new
+
+
+def player_note(name, iframe, referer, ok, msg='', t0=None, tb=''):
+  """Звичайне відкриття серії теж оновлює стан плеєра — без жодних зайвих запитів."""
+  try:
+    pk = player_key(name, iframe)
+    sid = site_info(referer or '')['id']
+    ms = int((time.time() - t0) * 1000) if t0 else 0
+    with _SITES_LOCK:
+      if sid != 'other':
+        lst = PL_SITES.setdefault(sid, [])
+        if pk not in lst:
+          lst.append(pk)
+      if ok and iframe:
+        PL_SAMPLE[pk] = {'iframe': iframe[:600], 'referer': (referer or '')[:300], 'sid': sid, 't': round(time.time(), 1)}
+    _st_set('player:' + pk, 'ok' if ok else 'err', ms, '' if ok else msg, tb or ('' if ok else msg) + ('\nпосилання плеєра: ' + (iframe or '')[:300]), 'use')
+    _sites_dirty()
+  except Exception:
+    pass
+
+
+_SITES_SAVE_T = [0.0]
+
+
+def _sites_dirty():
+  if time.time() - _SITES_SAVE_T[0] > 20:
+    _SITES_SAVE_T[0] = time.time()
+    threading.Thread(target=sites_state_save, daemon=True).start()
+
+
+def _run_limited(fn, secs):
+  """Виконує fn у потоці й чекає не довше за secs. Повертає (результат, виняток|None, traceback)."""
+  box = {}
+
+  def w():
+    _tl.cancel = None
+    try:
+      box['r'] = fn()
+    except BaseException as ex:  # noqa
+      box['e'], box['tb'] = ex, traceback.format_exc()
+  th = threading.Thread(target=w, daemon=True)
+  th.start()
+  th.join(secs)
+  if th.is_alive():
+    return None, TimeoutError('немає відповіді за %d с' % secs), ''
+  return box.get('r'), box.get('e'), box.get('tb', '')
+
+
+def _check_one(key):
+  """Перевірка одного пункту: 'site:<id>:search' | 'site:<id>:news' | 'player:<key>'."""
+  t0 = time.time()
+  parts = key.split(':')
+  if parts[0] == 'site' and len(parts) == 3 and parts[1] in SITE_IDS:
+    sid, what = parts[1], parts[2]
+    if what == 'search':
+      fn = (lambda: SEARCHERS[sid]('Наруто'))
+    elif what == 'news' and sid in BROWSERS:
+      fn = (lambda: BROWSERS[sid](1)[0])
+    else:
+      return _st_set(key, 'unk', 0, 'Не підтримується для цього сайту')
+    r, ex, tb = _run_limited(fn, 25)
+    ms = (time.time() - t0) * 1000
+    if ex is not None:
+      return _st_set(key, 'err', ms, '%s: %s' % (type(ex).__name__, str(ex)[:200]), tb or str(ex))
+    n = len(r or [])
+    if n == 0:
+      return _st_set(key, 'warn', ms, 'Сайт відповів, але список порожній — можливо, змінилась розмітка або API', 'Запит: %s\nВідповідь: 0 результатів за %d мс' % ('пошук «Наруто»' if what == 'search' else 'каталог, сторінка 1', ms))
+    return _st_set(key, 'ok', ms, 'Знайдено: %d' % n)
+  if parts[0] == 'player' and len(parts) == 2 and parts[1] in PL_NAMES:
+    pk = parts[1]
+    sm = PL_SAMPLE.get(pk)
+    if not sm:
+      return _st_set(key, 'unk', 0, 'Ще немає зразка: відкрийте будь-яку серію, що йде через цей плеєр, — після цього його можна перевіряти', '', 'check')
+
+    def fn():
+      res = player_links(pk if pk != 'generic' else '', sm['iframe'], sm['referer'])
+      if res == 'kodik':
+        return kodik_links(sm['iframe'], sm['referer'])[0]
+      return res[0]
+    r, ex, tb = _run_limited(fn, 30)
+    ms = (time.time() - t0) * 1000
+    ref = '\nзразок: %s\nсторінка-джерело: %s' % (sm['iframe'][:300], sm.get('referer', ''))
+    if ex is not None:
+      return _st_set(key, 'err', ms, '%s: %s' % (type(ex).__name__, str(ex)[:200]), (tb or str(ex)) + ref)
+    if not r:
+      return _st_set(key, 'err', ms, 'Плеєр не віддав посилань на відео', 'Порожня відповідь розбору плеєра.' + ref)
+    return _st_set(key, 'ok', ms, 'Посилань: %d (%s)' % (len(r), ', '.join(sorted(r, key=lambda q: qnum(q) or 0)[-3:])))
+  raise ValueError('Невідомий пункт')
+
+
+def sites_check(key):
+  """Запускає перевірку (одну або 'all'); повертає актуальний стан. Блокує до ~30 с."""
+  if key == 'all':
+    keys = sites_all_keys()
+  else:
+    keys = [key]
+  todo = []
+  with _SITES_LOCK:
+    for k in keys:
+      if time.time() - _SITES_RUN.get(k, 0) > 40:
+        _SITES_RUN[k] = time.time()
+        todo.append(k)
+  if todo:
+    ths = []
+    for k in todo:
+      def w(k=k):
+        try:
+          _check_one(k)
+          _sites_notify(k)
+        except Exception as ex:
+          _st_set(k, 'err', 0, str(ex)[:200], traceback.format_exc())
+        finally:
+          _SITES_RUN.pop(k, None)
+      th = threading.Thread(target=w, daemon=True)
+      th.start()
+      ths.append(th)
+    t_end = time.time() + 40
+    for th in ths:
+      th.join(max(0.1, t_end - time.time()))
+    sites_state_save()
+  return api_sites()
+
+
+def sites_all_keys():
+  ks = []
+  for sid in _site_order():
+    if sid in SEARCHERS:
+      ks.append('site:%s:search' % sid)
+    if sid in BROWSERS:
+      ks.append('site:%s:news' % sid)
+  for pk, _n, _d in PLAYERS_KNOWN:
+    ks.append('player:' + pk)
+  return ks
+
+
+def _auto_key(k):
+  return k.split(':')[1] if k.startswith('site:') else k
+
+
+def _sites_notify(key):
+  """Сповіщення лише коли пункт ЩОЙНО зламався (а не при кожній перевірці)."""
+  o = SITE_ST.get(key) or {}
+  if o.get('state') != 'err' or o.get('prev') == 'err' or o.get('src') != 'check':
+    return
+  if SETTINGS.get('site_chk', {}).get('notify', True) is False:
+    return
+  if not site_cfg(_auto_key(key)).get('auto'):
+    return  # сповіщаємо лише про те, що ви самі поставили на регулярну перевірку
+  parts = key.split(':')
+  if parts[0] == 'site':
+    title = '%s: %s не працює' % (SITE_NAMES.get(parts[1], parts[1]), 'пошук' if parts[2] == 'search' else 'новинки')
+  else:
+    title = 'Плеєр %s не працює' % PL_NAMES.get(parts[1], parts[1])
+  notif_add('site', title=title, msg=o.get('msg', ''), key=key)
+
+
+def _sites_loop():
+  while True:
+    time.sleep(120)
+    try:
+      c = SETTINGS.get('site_chk') or {}
+      try:
+        hrs = max(1, min(168, int(c.get('hours') or 6)))
+      except Exception:
+        hrs = 6
+      if net_state()['state'] == 'offline':
+        continue
+      due = []
+      for k in sites_all_keys():
+        if not site_cfg(_auto_key(k)).get('auto'):
+          continue
+        if k.startswith('site:') and not site_on(k.split(':')[1], k.split(':')[2]):
+          continue
+        if time.time() - (SITE_ST.get(k) or {}).get('t', 0) >= hrs * 3600:
+          due.append(k)
+      for k in due[:6]:
+        sites_check(k)
+    except Exception:
+      pass
+
+
+def _site_what(sid):
+  """Короткий опис, що дає типовий сайт (для меню «Повернути типовий»)."""
+  w = []
+  if sid in SEARCHERS:
+    w.append('пошук')
+  if sid in BROWSERS:
+    w.append('новинки')
+  w.append('серії й озвучка')
+  return ', '.join(w)
+
+
+def api_sites():
+  now = time.time()
+  def st(k):
+    o = SITE_ST.get(k)
+    return {**o, 'run': k in _SITES_RUN} if o else {'state': 'unk', 'run': k in _SITES_RUN}
+  out = []
+  for sid in _site_order() + [c for c in CUSTOM_SITES if c not in SITE_IDS]:
+    cs = CUSTOM_SITES.get(sid)
+    pls = list(dict.fromkeys((SITE_PLAYERS_DEF.get(sid) or []) + (PL_SITES.get(sid) or [])))
+    cfg = site_cfg(sid)
+    has_s, has_n = sid in SEARCHERS, sid in BROWSERS
+    out.append({'id': sid, 'name': SITE_NAMES.get(sid, sid), 'kind': 'custom' if cs else 'default', 'modified': False if cs else code_modified('site:' + sid),
+                'stale': False if cs else code_stale('site:' + sid), 'icon': (cs or {}).get('icon'),
+                'hosts': (cs or {}).get('hosts', []), 'scope': (cs or {}).get('scope', 'all'),
+                'units': [{'fn': 'custom:' + sid, 'title': 'Код сайту', 'mod': False}] if cs else [{'fn': f, 'title': t, 'mod': f in CODE_OVR, 'stale': f in CODE_STALE} for f, t in CODE_UNITS.get('site:' + sid, [])],
+                'search': {'on': site_on(sid, 'search'), 'st': st('site:%s:search' % sid)} if has_s else None,
+                'news': {'on': site_on(sid, 'news'), 'st': st('site:%s:news' % sid)} if has_n else None,
+                'auto': bool(cfg.get('auto')),
+                'players': pls})
+  players = {pk: {'name': PL_NAMES[pk], 'desc': PL_DESC[pk], 'modified': code_modified('player:' + pk), 'stale': code_stale('player:' + pk), 'units': [{'fn': f, 'title': t, 'mod': f in CODE_OVR, 'stale': f in CODE_STALE} for f, t in CODE_UNITS.get('player:' + pk, [])], 'auto': bool(site_cfg('player:' + pk).get('auto')), 'st': st('player:' + pk), 'sample': bool(PL_SAMPLE.get(pk))} for pk in PL_NAMES}
+  c = SETTINGS.get('site_chk') or {}
+  gone = [{'id': x, 'name': SITE_NAMES.get(x, x), 'what': _site_what(x)} for x in SITE_DEFAULT if site_cfg(x).get('deleted')]
+  return {'sites': out, 'deleted': gone, 'players': players, 'chk': {'hours': int(c.get('hours') or 6), 'notify': c.get('notify', True) is not False}, 't': now}
+
+
+# ───────────────────────── Сайти: режим коду (перегляд, правка, скидання) ─────────────────────────
+# Правка = нове визначення функції з тим самим іменем, що виконується у просторі імен модуля й підміняє типову.
+# Файл BASE_DIR/sites_code.json: {"ім'я_функції": "вихідний код"}. «Скинути» повертає збережений оригінал.
+CODE_UNITS = {  # ключ (сайт або плеєр) → [(ім'я функції, підпис)]
+    'site:aniliberty': [('_search_aniliberty', 'Пошук'), ('_browse_aniliberty', 'Новинки (каталог)'), ('_anilib_meta', 'Метадані'), ('_anilib_next', 'Наступна серія'), ('_anilib_related', 'Пов\'язане')],
+    'site:yummyani': [('_search_yummy', 'Пошук'), ('_search_yummy_api', 'Пошук (API)'), ('_search_yummy_html', 'Пошук (HTML)'), ('_browse_yummy', 'Новинки (каталог)'), ('_fetch_yummy', 'Сторінка аніме'), ('_yummy_meta', 'Метадані'), ('_yummy_next', 'Наступна серія'), ('_yummy_related', 'Пов\'язане')],
+    'site:animevost': [('_search_vost', 'Пошук'), ('_search_vost_api', 'Пошук (API)'), ('_browse_vost_all', 'Новинки (всі)'), ('_browse_vost', 'Новинки (дзеркало)'), ('_vost_cards', 'Картки каталогу'), ('_fetch_vost', 'Сторінка аніме'), ('_vost_meta', 'Метадані'), ('_vost_next', 'Наступна серія'), ('_vost_related', 'Пов\'язане')],
+    'site:animru': [('_search_animru', 'Пошук'), ('_browse_animru', 'Новинки (каталог)'), ('_animru_poster', 'Постер'), ('_animru_junk', 'Очищення назви'), ('_animru_related', 'Пов\'язане')],
+    'player:kodik': [('kodik_links', 'Посилання на відео'), ('_kodik_endpoint', 'Адреса API'), ('_kodik_decode', 'Декодування')],
+    'player:cvh': [('cvh_links', 'Посилання на відео'), ('_cvh_norm', 'Назва озвучки')],
+    'player:alloha': [('alloha_links', 'Посилання на відео'), ('_alloha_links', 'Розбір плеєра')],
+    'player:vk': [('vk_links', 'Посилання на відео'), ('vk_api_links', 'VK API'), ('_vk_ids', 'Ідентифікатори'), ('_vk_tokens', 'Токени')],
+    'player:generic': [('generic_links', 'Пошук прямих посилань'), ('extract_media_links', 'Розбір сторінки'), ('player_links', 'Вибір плеєра за назвою')],
+}
+CODE_FNS = {fn: key for key, lst in CODE_UNITS.items() for fn, _t in lst}
+CODE_ORIG = {}   # ім'я → оригінальна функція (до першої правки)
+CODE_OVR = {}    # ім'я → вихідний код правки
+CODE_BASE = {}   # ім'я → хеш типового коду на момент правки (щоб помітити, що типовий код відтоді оновився)
+CODE_STALE = {}  # ім'я → {'src','base'}: правка до старої версії типового коду; не застосовується, щоб не затіняти виправлення
+_CODE_SRC = [None, None]  # (текст файлу, ast-дерево)
+
+
+def _code_path():
+  return os.path.join(BASE_DIR, 'sites_code.json')
+
+
+def _code_text():
+  """Текст anime_app.py: з диска або (у збірці PyInstaller) із копії srccopy/."""
+  if _CODE_SRC[0] is None:
+    txt = ''
+    cands = [globals().get('__file__') or '']
+    mp = getattr(sys, '_MEIPASS', '')
+    if mp:
+      cands += [os.path.join(mp, 'srccopy', 'anime_app.py'), os.path.join(mp, 'anime_app.py')]
+    for pth in cands:
+      try:
+        if pth and os.path.isfile(pth) and pth.endswith('.py'):
+          with open(pth, encoding='utf8') as f:
+            txt = f.read()
+          if 'def cvh_links' in txt:
+            break
+          txt = ''
+      except Exception:
+        txt = ''
+    _CODE_SRC[0] = txt
+  return _CODE_SRC[0]
+
+
+def code_default_src(fn):
+  import ast
+  txt = _code_text()
+  if txt:
+    try:
+      if _CODE_SRC[1] is None:
+        _CODE_SRC[1] = ast.parse(txt)
+      for nd in _CODE_SRC[1].body:
+        if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)) and nd.name == fn:
+          lines = txt.splitlines()
+          a = (nd.decorator_list[0].lineno if nd.decorator_list else nd.lineno) - 1
+          return '\n'.join(lines[a:nd.end_lineno]) + '\n'
+    except Exception:
+      pass
+  try:
+    import inspect
+    return inspect.getsource(CODE_ORIG.get(fn) or globals()[fn])
+  except Exception:
+    return ''
+
+
+def code_apply(fn, src):
+  """Перевіряє й підміняє функцію. Кидає ValueError із зрозумілим текстом і номером рядка."""
+  import ast, linecache
+  if fn not in CODE_FNS:
+    raise ValueError('Невідома функція')
+  try:
+    tree = ast.parse(src, '<override:%s>' % fn)
+  except SyntaxError as ex:
+    raise ValueError('Синтаксична помилка, рядок %s: %s' % (ex.lineno, ex.msg))
+  names = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+  if fn not in names:
+    raise ValueError('У коді має бути функція «%s» — змінювати її ім\'я не можна' % fn)
+  if fn not in CODE_ORIG and fn in globals():
+    CODE_ORIG[fn] = globals()[fn]
+  fname = '<override:%s>' % fn
+  linecache.cache[fname] = (len(src), None, src.splitlines(True), fname)
+  old = globals().get(fn)
+  try:
+    exec(compile(tree, fname, 'exec'), globals())
+  except Exception as ex:
+    if old is not None:
+      globals()[fn] = old
+    raise ValueError('Код не виконався: %s: %s' % (type(ex).__name__, str(ex)[:200]))
+  if not callable(globals().get(fn)):
+    if old is not None:
+      globals()[fn] = old
+    raise ValueError('«%s» має бути функцією' % fn)
+
+
+def _code_hash(fn):
+  t = code_default_src(fn).strip()
+  return hashlib.sha1(t.encode('utf8')).hexdigest()[:12] if t else ''
+
+
+def code_load():
+  try:
+    with open(_code_path(), encoding='utf8') as f:
+      d = json.load(f)
+  except Exception:
+    return
+  for fn, v in (d or {}).items():
+    try:
+      src, base = (v, '') if isinstance(v, str) else (str(v.get('src') or ''), str(v.get('base') or ''))
+      cur = _code_hash(fn)
+      if base and cur and base != cur:  # типовий код оновився разом із програмою — діє нова типова версія, а стара правка чекає рішення
+        CODE_STALE[fn] = {'src': src, 'base': base}
+        dbg_log('info', 'типовий код «%s» оновився — вашу правку відкладено' % fn)
+        continue
+      code_apply(fn, src)
+      CODE_OVR[fn] = src
+      CODE_BASE[fn] = base or cur
+    except Exception as ex:
+      dbg_log('warn', 'правка коду «%s» не застосована: %s' % (fn, ex))
+
+
+def _code_save():
+  d = {fn: {'src': src, 'base': CODE_BASE.get(fn, '')} for fn, src in CODE_OVR.items()}
+  d.update({fn: dict(v) for fn, v in CODE_STALE.items() if fn not in d})
+  tmp = _code_path() + '.tmp'
+  with open(tmp, 'w', encoding='utf8') as f:
+    json.dump(d, f, ensure_ascii=False)
+  os.replace(tmp, _code_path())
+
+
+def code_modified(key):
+  return any(fn in CODE_OVR for fn, _t in CODE_UNITS.get(key, []))
+
+
+def code_stale(key):
+  return any(fn in CODE_STALE for fn, _t in CODE_UNITS.get(key, []))
+
+
+def api_site_code(b):
+  op, fn = str(b.get('op') or ''), str(b.get('fn') or '')
+  if fn.startswith('custom:'):
+    cid = fn[7:]
+    with _SITES_LOCK:
+      if cid not in CUSTOM_SITES:
+        raise ValueError('Сайту не існує')
+      if op == 'get':
+        return {'ok': True, 'fn': fn, 'src': CUSTOM_SITES[cid]['code'], 'modified': False, 'key': 'site:' + cid}
+      if op in ('save', 'reset'):
+        cs = CUSTOM_SITES[cid]
+        src = custom_template(cs['name'], cs.get('scope') or 'all', cs.get('hosts'), cs.get('icon')) if op == 'reset' else str(b.get('src') or '').replace('\r\n', '\n')
+        if len(src) > 400000:
+          raise ValueError('Код завеликий')
+        src = src if src.endswith('\n') else src + '\n'
+        ns = custom_compile(cid, src)
+        cs.update(_custom_meta(cid, ns))
+        CUSTOM_NS[cid] = ns
+        cs['code'] = src
+        custom_save()
+        custom_registry()
+        return {'ok': True, 'view': api_sites(), 'modified': False, 'src': src}
+    raise ValueError('Невідома дія')
+  if fn not in CODE_FNS:
+    raise ValueError('Невідома функція')
+  with _SITES_LOCK:
+    if op == 'get':
+      return {'ok': True, 'fn': fn, 'src': CODE_OVR.get(fn) or code_default_src(fn), 'modified': fn in CODE_OVR, 'key': CODE_FNS[fn], 'stale': fn in CODE_STALE}
+    if op == 'keepmine':  # повернути свою відкладену правку поверх нової типової версії
+      v = CODE_STALE.get(fn)
+      if not v:
+        raise ValueError('Немає відкладеної правки')
+      code_apply(fn, v['src'])
+      CODE_OVR[fn] = v['src']
+      CODE_BASE[fn] = _code_hash(fn)
+      CODE_STALE.pop(fn, None)
+      _code_save()
+      return {'ok': True, 'view': api_sites(), 'modified': True, 'src': v['src'], 'stale': False}
+    if op == 'dropmine':
+      CODE_STALE.pop(fn, None)
+      _code_save()
+      return {'ok': True, 'view': api_sites(), 'modified': False, 'src': code_default_src(fn), 'stale': False}
+    if op == 'save':
+      src = str(b.get('src') or '').replace('\r\n', '\n')
+      if len(src) > 400000:
+        raise ValueError('Код завеликий')
+      if src.strip() == code_default_src(fn).strip():  # збігається з типовим — це не правка
+        if fn in CODE_OVR:
+          return api_site_code({'op': 'reset', 'fn': fn})
+        return {'ok': True, 'view': api_sites(), 'modified': False}
+      code_apply(fn, src if src.endswith('\n') else src + '\n')
+      CODE_OVR[fn] = src if src.endswith('\n') else src + '\n'
+      CODE_BASE[fn] = _code_hash(fn)
+      CODE_STALE.pop(fn, None)
+      _code_save()
+      return {'ok': True, 'view': api_sites(), 'modified': True, 'stale': False}
+    if op == 'reset':
+      if fn in CODE_ORIG:
+        globals()[fn] = CODE_ORIG[fn]
+      CODE_OVR.pop(fn, None)
+      CODE_BASE.pop(fn, None)
+      CODE_STALE.pop(fn, None)
+      _code_save()
+      return {'ok': True, 'view': api_sites(), 'modified': False, 'src': code_default_src(fn), 'stale': False}
+  raise ValueError('Невідома дія')
+
+
+# ───────────────────────── Сайти: власні сайти, видалення й повернення типових ─────────────────────────
+CUSTOM_SITES = {}  # id → {'id','name','hosts':[…],'scope':'all'|'link','code':str}
+CUSTOM_NS = {}     # id → простір імен виконаного коду сайту
+CUSTOM_TEMPLATE = """@@SITE@@
+
+# Власний сайт. Програма викликає такі функції (потрібна хоча б episodes):
+#
+#   search(q)     -> [{'title': 'Назва', 'url': 'https://…', 'poster': 'https://…', 'year': 2024}]
+#   browse(page)  -> ([той самий формат], є_наступна_сторінка)          # каталог для вкладки «Новинки»
+#   episodes(url) -> {'title': 'Назва', 'poster': 'https://…', 'description': '…',
+#                     'episodes': [{'number': 1, 'dubbing': 'Назва озвучки',
+#                                   'players': [('Kodik', 'https://kodikplayer.com/…'), ('CVH', 'https://player.cdnvideohub.com/…')]}]}
+#
+# Плеєри (Kodik, CVH, Alloha, VK, прямі посилання) програма розбирає сама — потрібні лише адреси їхніх iframe.
+# Доступні: http_get(url, headers=, params=, timeout=), re, json, urljoin, quote, HEADERS, dbg_log('info', 'текст').
+
+
+def episodes(url):
+  html = http_get(url, headers=HEADERS, timeout=20).text
+  title = re.search(r'<h1[^>]*>(.*?)</h1>', html, re.S)
+  frames = re.findall(r'<iframe[^>]+src=["\\']([^"\\']+)', html)
+  return {
+      'title': re.sub(r'<[^>]+>', '', title.group(1)).strip() if title else url,
+      'episodes': [{'number': 1, 'dubbing': 'Основна', 'players': [('Плеєр', urljoin(url, f)) for f in frames]}],
+  }
+"""
+
+
+def custom_icon(name):
+  """Іконка за замовчуванням: перша літера назви й колір, що залежить від назви."""
+  pal = [('#6c5ce7', '#a29bfe'), ('#e17055', '#fdcb6e'), ('#00b894', '#55efc4'), ('#0984e3', '#74b9ff'), ('#d63031', '#ff7675'), ('#e84393', '#fd79a8'), ('#2d98da', '#4bcffa'), ('#8854d0', '#c56cf0')]
+  c1, c2 = pal[sum(map(ord, name)) % len(pal)]
+  return {'text': (name.strip()[:1] or '?').upper(), 'color': c1, 'color2': c2}
+
+
+def custom_template(name, scope='all', hosts=None, icon=None):
+  site = {'name': name, 'hosts': list(hosts or []), 'scope': scope, 'icon': icon or custom_icon(name)}
+  blk = ("# ── Опис сайту. Тут задається все: назва, адреси, режим, значок. Змініть і натисніть «Зберегти» — застосується одразу.\n"
+         "SITE = {\n"
+         "    'name': %r,    # назва в списках (замінює ту, що ви ввели при створенні)\n"
+         "    'hosts': %r,    # адреси сайту, напр. ['example.com'] — за ними програма впізнає посилання\n"
+         "    'scope': %r,    # 'all' — пошук, новинки, бібліотека; 'link' — лише за посиланням\n"
+         "    'icon': %r,\n"
+         "}  # icon: text — що написано на значку (1–2 символи), color і color2 — градієнт") % (site['name'], site['hosts'], site['scope'], site['icon'])
+  return CUSTOM_TEMPLATE.replace('@@SITE@@', blk)
+
+
+def _custom_meta(cid, ns):
+  """Читає SITE з коду й перевіряє. Повертає словник змін або {} (якщо SITE немає). ValueError — зрозуміла причина."""
+  site = ns.get('SITE')
+  if site is None:
+    return {}
+  if not isinstance(site, dict):
+    raise ValueError('SITE має бути словником {"name": …, "hosts": […], "scope": …, "icon": {…}}')
+  out = {}
+  if 'name' in site:
+    nm = str(site.get('name') or '').strip()[:40]
+    if not nm:
+      raise ValueError('У SITE порожня назва')
+    out['name'] = nm
+  if 'hosts' in site:
+    hosts = _hosts_of(site.get('hosts') if isinstance(site.get('hosts'), str) else ' '.join(str(x) for x in (site.get('hosts') or [])))
+    for sid, nm, keys in SITES:
+      if any(k in h for k in keys for h in hosts):
+        raise ValueError('Адреса належить типовому сайту «%s»' % nm)
+    for oc, ov in CUSTOM_SITES.items():
+      if oc != cid and set(ov.get('hosts') or []) & set(hosts):
+        raise ValueError('Адреса вже використовується сайтом «%s»' % ov['name'])
+    out['hosts'] = hosts
+  if 'scope' in site:
+    out['scope'] = 'all' if site.get('scope') == 'all' else 'link'
+  ic = site.get('icon')
+  if isinstance(ic, dict):
+    ok = lambda c: isinstance(c, str) and re.match(r'^#[0-9a-fA-F]{3,8}$', c.strip())
+    base = custom_icon(out.get('name') or (CUSTOM_SITES.get(cid) or {}).get('name') or '?')
+    out['icon'] = {'text': str(ic.get('text') or base['text']).strip()[:2] or base['text'],
+                   'color': ic['color'].strip() if ok(ic.get('color')) else base['color'],
+                   'color2': ic['color2'].strip() if ok(ic.get('color2')) else (ic['color'].strip() if ok(ic.get('color')) else base['color2'])}
+  return out
+
+
+def _custom_path():
+  return os.path.join(BASE_DIR, 'sites_custom.json')
+
+
+def custom_save():
+  tmp = _custom_path() + '.tmp'
+  with open(tmp, 'w', encoding='utf8') as f:
+    json.dump(CUSTOM_SITES, f, ensure_ascii=False)
+  os.replace(tmp, _custom_path())
+
+
+def custom_compile(cid, code=None):
+  """Виконує код сайту в окремому просторі імен. ValueError — зрозуміла причина (з номером рядка)."""
+  import ast, linecache
+  code = CUSTOM_SITES[cid]['code'] if code is None else code
+  fname = '<site:%s>' % cid
+  try:
+    tree = ast.parse(code, fname)
+  except SyntaxError as ex:
+    raise ValueError('Синтаксична помилка, рядок %s: %s' % (ex.lineno, ex.msg))
+  linecache.cache[fname] = (len(code), None, code.splitlines(True), fname)
+  ns = dict(globals())
+  ns['__name__'] = 'site_' + cid
+  try:
+    exec(compile(tree, fname, 'exec'), ns)
+  except Exception as ex:
+    raise ValueError('Код не виконався: %s: %s' % (type(ex).__name__, str(ex)[:200]))
+  if not callable(ns.get('episodes')):
+    raise ValueError('У коді має бути функція episodes(url) — без неї серії не відкрити')
+  return ns
+
+
+def custom_registry():
+  """Перебудовує списки сайтів: типові (крім видалених) + власні."""
+  gone = {sid for sid in SITE_DEFAULT if site_cfg(sid).get('deleted')}
+  SITE_IDS[:] = [x for x in SITE_DEFAULT if x not in gone] + [c for c, v in CUSTOM_SITES.items() if v.get('scope') == 'all']
+  for c, v in CUSTOM_SITES.items():
+    SITE_NAMES[c] = v['name']
+    ns = CUSTOM_NS.get(c) or {}
+    if v.get('scope') == 'all' and callable(ns.get('search')):
+      SEARCHERS[c] = (lambda q, c=c: custom_search(c, q))
+    else:
+      SEARCHERS.pop(c, None)
+    if v.get('scope') == 'all' and callable(ns.get('browse')):
+      BROWSERS[c] = (lambda page, c=c: custom_browse(c, page))
+    else:
+      BROWSERS.pop(c, None)
+  for c in [k for k in list(SEARCHERS) + list(BROWSERS) if k not in SITE_DEFAULT and k not in CUSTOM_SITES]:
+    SEARCHERS.pop(c, None)
+    BROWSERS.pop(c, None)
+
+
+def custom_load():
+  try:
+    with open(_custom_path(), encoding='utf8') as f:
+      CUSTOM_SITES.update(json.load(f) or {})
+  except Exception:
+    pass
+  for c in list(CUSTOM_SITES):
+    try:
+      CUSTOM_NS[c] = custom_compile(c)
+      CUSTOM_SITES[c].update(_custom_meta(c, CUSTOM_NS[c]))
+    except Exception as ex:
+      dbg_log('warn', 'власний сайт «%s» не запустився: %s' % (CUSTOM_SITES[c].get('name'), ex))
+  custom_registry()
+
+
+def _custom_fn(cid, name):
+  f = (CUSTOM_NS.get(cid) or {}).get(name)
+  if not callable(f):
+    raise RuntimeError('У коді сайту немає функції %s()' % name)
+  return f
+
+
+def custom_search(cid, q):
+  out = []
+  for r in _custom_fn(cid, 'search')(q) or []:
+    if isinstance(r, dict) and r.get('title') and r.get('url'):
+      out.append(_bi(str(r['title']).strip(), str(r['url']), r.get('poster'), r.get('year'), r.get('type'), r.get('genres'), r.get('info'), r.get('orig')))
+  return out
+
+
+def custom_browse(cid, page):
+  res = _custom_fn(cid, 'browse')(page)
+  items, more = (res if isinstance(res, tuple) and len(res) == 2 else (res, False))
+  out = [_bi(str(r['title']).strip(), str(r['url']), r.get('poster'), r.get('year'), r.get('type'), r.get('genres'), r.get('info'), r.get('orig'))
+         for r in items or [] if isinstance(r, dict) and r.get('title') and r.get('url')]
+  return out, bool(more)
+
+
+def custom_fetch(cid, url):
+  _stage('Підключаюсь до «%s»…' % CUSTOM_SITES[cid]['name'])
+  d = _custom_fn(cid, 'episodes')(url)
+  if not isinstance(d, dict):
+    raise RuntimeError('episodes() має повертати словник {"title", "episodes": […]}')
+  referer = 'https://%s/' % urlparse(url).netloc
+  groups, order = {}, []
+  for e in d.get('episodes') or []:
+    try:
+      num = _num(float(str(e.get('number')).replace(',', '.')))
+    except Exception:
+      continue
+    dub = str(e.get('dubbing') or 'Без назви')
+    pls = [(str(n or 'Плеєр'), u if not str(u).startswith('//') else 'https:' + str(u)) for n, u in (e.get('players') or []) if u]
+    if not pls:
+      continue
+    k = (dub, num)
+    if k not in groups:
+      groups[k] = []
+      order.append(k)
+    groups[k].extend(pls)
+  eps = []
+  for (dub, num) in order:
+    pls = groups[(dub, num)]
+    pls.sort(key=lambda x: 0 if 'kodik' in x[0].lower() else 1)
+    eps.append({'id': f'{dub}:{num}', 'ordinal': num, 'title': '', 'links': {}, 'dubbing': dub, 'players_list': [p for p, _ in pls], 'skips': {},
+                'resolve': (lambda pls=pls: resolve_players(pls, referer, {}))})
+  if not eps:
+    raise RuntimeError('episodes() не повернула жодної серії з плеєрами')
+  eps.sort(key=lambda e: (e['dubbing'], e['ordinal']))
+  meta = {'poster': d.get('poster'), 'description': d.get('description'), 'year': d.get('year'), 'original': d.get('original'), 'genres': list(d.get('genres') or [])[:8]}
+  return str(d.get('title') or url), eps, False, meta
+
+
+def sites_meta():
+  """Усе, що клієнт має знати про набір сайтів (список для пошуку/новинок + позначки)."""
+  custom_registry()  # видалення/повернення типових могло прийти з іншого пристрою разом із налаштуваннями
+  return [[sid, SITE_NAMES.get(sid, sid), (CUSTOM_SITES.get(sid) or {}).get('icon')] for sid in _site_order()]
+
+
+def _cust_id(name):
+  base = re.sub(r'[^a-z0-9]+', '', name.lower())[:14] or 'site'
+  cid, n = 'c_' + base, 2
+  while cid in CUSTOM_SITES:
+    cid = 'c_%s%d' % (base, n)
+    n += 1
+  return cid
+
+
+def _hosts_of(v):
+  out = []
+  for h in re.split(r'[\s,;]+', str(v or '')):
+    h = re.sub(r'^https?://', '', h.strip().lower()).split('/')[0].split(':')[0]
+    if h and re.match(r'^[a-z0-9.-]+\.[a-z]{2,}$', h) and h not in out:
+      out.append(h)
+  return out[:8]
+
+
+def api_site_manage(b):
+  op = str(b.get('op') or '')
+  with _SITES_LOCK:
+    if op == 'create':
+      name = str(b.get('name') or '').strip()[:40]
+      if not name:
+        raise ValueError('Вкажіть назву сайту')
+      cid = _cust_id(name)
+      CUSTOM_SITES[cid] = {'id': cid, 'name': name, 'hosts': [], 'scope': 'all', 'icon': custom_icon(name), 'code': custom_template(name)}
+      CUSTOM_NS[cid] = custom_compile(cid)
+      custom_save()
+      custom_registry()
+      return {'ok': True, 'id': cid, 'view': api_sites()}
+    if op == 'delete':
+      cid = str(b.get('id') or '')
+      if cid in CUSTOM_SITES:
+        CUSTOM_SITES.pop(cid, None)
+        CUSTOM_NS.pop(cid, None)
+        custom_save()
+      elif cid in SITE_DEFAULT:
+        cfg = dict(SETTINGS.get('site_cfg') or {})
+        cfg[cid] = {**(cfg.get(cid) or {}), 'deleted': True}
+        api_settings({'site_cfg': cfg})
+      else:
+        raise ValueError('Невідомий сайт')
+      custom_registry()
+      return {'ok': True, 'view': api_sites()}
+    if op == 'restore':
+      cid = str(b.get('id') or '')
+      if cid not in SITE_DEFAULT:
+        raise ValueError('Невідомий типовий сайт')
+      cfg = dict(SETTINGS.get('site_cfg') or {})
+      cfg[cid] = {k: v for k, v in (cfg.get(cid) or {}).items() if k != 'deleted'}
+      api_settings({'site_cfg': cfg})
+      custom_registry()
+      return {'ok': True, 'view': api_sites()}
+  raise ValueError('Невідома дія')
+
+
 def _safe_info(u):
   try:
     fetch_info(u, cache=True, bg=True)
@@ -4371,7 +5168,10 @@ def api_search_start(q):
     ev = old.get('cancel')
     if ev is not None:
       ev.set()
-  S_ = {'q': q, 't': now, 'cancel': threading.Event(), 'sites': {s: {'state': 'run', 'items': [], 'err': ''} for s in SITE_IDS}}
+  act = sites_active('search')
+  if not act:
+    raise ValueError('Усі сайти вимкнено для пошуку (Налаштування → Сайти).')
+  S_ = {'q': q, 't': now, 'cancel': threading.Event(), 'sites': {s: {'state': 'run', 'items': [], 'err': ''} for s in act}}
   SEARCHES[tid] = S_
 
   def run(sid):
@@ -4394,7 +5194,7 @@ def api_search_start(q):
       S_['sites'][sid].update(items=[{**x, 'site': sid, 'rank': i} for i, x in enumerate(lst)], state='ok')
     except Exception as ex:
       S_['sites'][sid].update(state='err', err=(str(ex) or type(ex).__name__)[:160])
-  for sid in SITE_IDS:
+  for sid in act:
     threading.Thread(target=run, args=(sid,), daemon=True).start()
   return {'task': tid}
 
@@ -4797,6 +5597,8 @@ def _cancel_browse():
 def api_browse(site, page=1, force=False):
   if site not in BROWSERS:
     raise ValueError('Невідомий сайт.')
+  if not site_on(site, 'news'):
+    raise ValueError('Сайт вимкнено для новинок (Налаштування → Сайти).')
   try:
     page = max(1, min(60, int(page or 1)))
   except Exception:
@@ -5229,14 +6031,18 @@ def _probe_dub_quals(kid, e, dub, cap=30):
       w = set(e.get('watched') or [])
       todo = [o for o in sorted(e.get('known') or []) if not qd.get(str(o))]
       todo.sort(key=lambda o: (o in w, o))
-      for o in todo[:cap]:
+      for o in todo[:min(cap, 12)]:
         if e.get('dubbing') != dub or net_state()['state'] == 'offline':
           break
+        for _ in range(40):  # поки йде перегляд — не смикаємо API плеєрів і не забираємо канал
+          if time.time() - HLS_LAST[0] > 30:
+            break
+          time.sleep(3)
         try:
           _get_ep(kid, e, o, dub)
         except Exception:
           pass
-        time.sleep(0.4)
+        time.sleep(2.5)
     finally:
       _QP_RUN.discard(tk)
   threading.Thread(target=run, daemon=True).start()
@@ -8389,7 +9195,7 @@ SETTINGS = {'mobile_download': False, 'auto_skip': False, 'auto_skip_opening': T
             'auto_check': True, 'auto_check_hours': 3, 'blur_thumbs': False, 'logging': False, 'multitask': True, 'ios_player': False, 'ios_pl2': False, 'web_inapp': True, 'np_ep_cover': True, 'hide_psave': False, 'auto_arc': True, 'show_scrollbar': False,
             'bg_keep': True, 'bg_check': False, 'island': True, 'island_dl': True, 'island_check': False,
             'skip_mode': 'instant', 'vol_max': 100, 'own_vol': False, 'plain_wv': False, 'wv_reload': False, 'old_cards': False, 'pc_cursor': True, 'cursor_scale': 100, 'np_cover': 'ep', 'dub_fav': [], 'dub_prio': [], 'dub_seen': [], 'fx_style': 'blocks', 'pl_style': 'neon', 'pl_btns': 'both', 'pl_fx': True, 'dtap': True, 'dtap_pc': 'pip', 'xgest_pc': 'both', 'seek_step': 10, 'recent_min': 3, 'handoff': True, 'rc': True, 'rc_in': True, 'rc_out': True, 'dv2': False, 'dbg': False, 'dbg_remote': False, 'dbg_fab': False, 'xgest': 'both', 'client': {},
-            'site_order': ['aniliberty', 'yummyani', 'animevost', 'animru'], 'view': {}}
+            'site_order': ['aniliberty', 'yummyani', 'animevost', 'animru'], 'site_cfg': {}, 'site_chk': {}, 'view': {}}
 
 
 SETTINGS_DEF = __import__('copy').deepcopy(SETTINGS)
@@ -8494,6 +9300,7 @@ def api_settings(data=None):
         pass
   d = dict(SETTINGS)
   d['island_ok'] = bool(ISLAND_OK['v'])
+  d['sites_meta'] = sites_meta()
   return d
 
 
@@ -8508,6 +9315,7 @@ def net_guard():
 
 # ═════════════════════════ Відтворення ═════════════════════════
 
+HLS_LAST = [0.0]  # коли востаннє віддавали відео плеєру (фонові задачі в цей час мовчать)
 STREAMS = {}  # sid → {'headers': {...}, 'time': ...}
 
 
@@ -9141,6 +9949,8 @@ class Handler(BaseHTTPRequestHandler):
         return True
       u = urlparse(self.path)
       qs = parse_qs(u.query)
+      if self.command == 'GET' and (qs.get('dk') or [''])[0] and dbg_ticket_ok(u.path, qs['dk'][0]):
+        return True  # одноразове посилання з дебаг-меню: пускає лише на цю адресу, cookie не ставимо
       if self.command == 'GET' and (qs.get('k') or [''])[0] == PC_KEY:  # перший вхід вікна: ставимо cookie і прибираємо ключ з адреси
         rest = urlencode([(a, b) for a, vs in qs.items() if a != 'k' for b in vs])
         self.send_response(302)
@@ -9311,6 +10121,11 @@ class Handler(BaseHTTPRequestHandler):
           '/api/pulse': lambda: (PULSE.__setitem__(0, time.time()) or {'ok': True}),
           '/api/dbg/run': lambda: api_dbg('run', b),
           '/api/dbg/log': lambda: api_dbg('log', b),
+          '/api/sites': lambda: api_sites(),
+          '/api/site_code': lambda: api_site_code(b),
+          '/api/site_manage': lambda: api_site_manage(b),
+          '/api/sites_check': lambda: sites_check(str(b.get('key') or 'all')),
+          '/api/dbg/open': lambda: api_dbg('open', b),
           '/api/dbg/push': lambda: api_dbg('push', b),
           '/api/dbg/q': lambda: api_dbg('q', b),
           '/api/dbg/res': lambda: api_dbg('res', b),
@@ -9471,6 +10286,7 @@ class Handler(BaseHTTPRequestHandler):
         left -= len(chunk)
 
   def _hls(self, path):
+    HLS_LAST[0] = time.time()
     """Проксі для онлайн-потоку: додає потрібні заголовки, переписує плейлисти, читає сегменти наперед."""
     parts = path.split('/')  # '', hls, sid, b64[.m3u8]
     st = STREAMS.get(parts[2])
@@ -10453,14 +11269,14 @@ SYNC_LOCK = threading.RLock()
 SYNC = {'st': None, 'srv': None, 'srv_err': '', 'started': False, 'found': {}, 'pending': None, 'pair_out': None, 'gen': 0,
         'status': {}, 'inb': {}, 'wake': threading.Event(), 'scanning': 0.0, 'last_rescan': 0.0, 'pair_until': 0.0, 'last_scan': 0.0}
 SYNC_SETTINGS_KEYS = ['view', 'auto_skip', 'auto_skip_opening', 'auto_skip_ending', 'auto_next', 'auto_check', 'auto_check_hours', 'blur_thumbs',
-                      'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'auto_arc', 'skip_mode', 'vol_max', 'own_vol', 'recent_min', 'site_order', 'dub_fav', 'dub_prio', 'fx_style', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step',
+                      'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'auto_arc', 'skip_mode', 'vol_max', 'own_vol', 'recent_min', 'site_order', 'site_cfg', 'site_chk', 'dub_fav', 'dub_prio', 'fx_style', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step',
                       # налаштування, яких немає на частині платформ, теж зберігаємо й передаємо — щоб при підключенні іншого пристрою вони відновились
                       'web_inapp', 'mobile_download', 'bg_keep', 'bg_check', 'island', 'island_dl', 'island_check', 'xgest', 'xgest_pc', 'pc_cursor', 'cursor_scale']
 SYNC_GROUPS = {'view': ['view', 'blur_thumbs'],
                'player': ['auto_skip', 'auto_skip_opening', 'auto_skip_ending', 'auto_next', 'skip_mode', 'vol_max', 'own_vol', 'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step'],
                'library': ['recent_min', 'auto_arc'],
                'auto': ['auto_check', 'auto_check_hours'],
-               'sites': ['site_order', 'dub_fav', 'dub_prio'],
+               'sites': ['site_order', 'site_cfg', 'site_chk', 'dub_fav', 'dub_prio'],  # + власні сайти й правки коду (cx/…, co/…)
                'device': ['web_inapp', 'mobile_download', 'bg_keep', 'bg_check', 'island', 'island_dl', 'island_check', 'xgest', 'xgest_pc', 'pc_cursor', 'cursor_scale'],
                'covers': []}  # covers — не налаштування, а власні обкладинки карток (передаються разом із прапорцями аніме)
 SYNC_GNAMES = list(SYNC_GROUPS)
@@ -10645,7 +11461,22 @@ def _sync_snapshot(st):
   with _NOTIF_LOCK:  # повідомлення: нові, прочитані (read у значенні) і видалені (див. _sync_scan) синхронізуються повністю
     for x in NOTIFS:
       out['nt/' + x['id']] = (_nt_hash(x), json.loads(json.dumps(x, ensure_ascii=False)), None)
+  if st.get('sync_sites'):  # власні сайти (разом з кодом, назвою, значком, адресами) і правки коду типових сайтів та плеєрів
+    with _SITES_LOCK:
+      for cid, cs in CUSTOM_SITES.items():
+        v = _cx_val(cs)
+        out['cx/' + cid] = (_cx_hash(v), v, None)
+      for fn, src in CODE_OVR.items():
+        out['co/' + fn] = (hashlib.sha1(src.encode('utf8')).hexdigest()[:12], src, None)
   return out
+
+
+def _cx_val(cs):
+  return {'name': cs.get('name'), 'hosts': list(cs.get('hosts') or []), 'scope': cs.get('scope') or 'all', 'icon': cs.get('icon'), 'code': cs.get('code') or ''}
+
+
+def _cx_hash(v):
+  return hashlib.sha1(json.dumps(v, sort_keys=True, ensure_ascii=False).encode('utf8')).hexdigest()[:12]
 
 
 def _sync_purge_kid(st, kid):
@@ -10694,6 +11525,9 @@ def _sync_scan():
         _sync_purge_kid(st, k[2:])
         changed = True
       elif k.startswith('nt/'):  # повідомлення видалили (очистка прочитаних)
+        _sync_set(st, k, {'del': 1}, me)
+        changed = True
+      elif k.startswith(('cx/', 'co/')) and st.get('sync_sites'):  # власний сайт видалили / правку коду скинули
         _sync_set(st, k, {'del': 1}, me)
         changed = True
       elif k.startswith('w/'):
@@ -10794,6 +11628,71 @@ def _sync_cover_retry():
   return n
 
 
+def _sync_apply_sites(st, k, kind, name, v):
+  """cx/<id> — власний сайт, co/<функція> — правка коду. Повертає True, якщо локальний стан змінився."""
+  last = st['last']
+  if not st.get('sync_sites'):
+    return False
+  gone = isinstance(v, dict) and v.get('del')
+  with _SITES_LOCK:
+    if kind == 'cx':
+      if gone:
+        last.pop(k, None)
+        if name in CUSTOM_SITES:
+          CUSTOM_SITES.pop(name, None)
+          CUSTOM_NS.pop(name, None)
+          custom_save()
+          custom_registry()
+          return True
+        return False
+      if not isinstance(v, dict) or not re.match(r'^c_[a-z0-9]{1,20}$', name) or not str(v.get('code') or '').strip():
+        return False
+      new = {'id': name, 'name': str(v.get('name') or name)[:40], 'hosts': _hosts_of(' '.join(v.get('hosts') or [])), 'scope': 'all' if v.get('scope') == 'all' else 'link',
+             'icon': v.get('icon') if isinstance(v.get('icon'), dict) else custom_icon(str(v.get('name') or '?')), 'code': str(v['code'])}
+      if name in CUSTOM_SITES and _cx_val(CUSTOM_SITES[name]) == _cx_val(new):
+        last[k] = _cx_hash(_cx_val(new))
+        return False
+      old = CUSTOM_SITES.get(name)
+      CUSTOM_SITES[name] = new
+      try:
+        ns = custom_compile(name)
+        new.update(_custom_meta(name, ns))
+      except Exception as ex:
+        dbg_log('warn', 'синхронізація: сайт «%s» з іншого пристрою не запустився: %s' % (new['name'], ex))
+        if old is not None:
+          CUSTOM_SITES[name] = old
+        else:
+          CUSTOM_SITES.pop(name, None)
+        return False
+      CUSTOM_NS[name] = ns
+      custom_save()
+      custom_registry()
+      last[k] = _cx_hash(_cx_val(new))
+      return True
+    fn = name
+    if fn not in CODE_FNS:
+      return False
+    if gone:
+      last.pop(k, None)
+      if fn in CODE_OVR or fn in CODE_STALE:
+        api_site_code({'op': 'reset', 'fn': fn})
+        return True
+      return False
+    if not isinstance(v, str):
+      return False
+    if CODE_OVR.get(fn) == v:
+      last[k] = hashlib.sha1(v.encode('utf8')).hexdigest()[:12]
+      return False
+    try:
+      api_site_code({'op': 'save', 'fn': fn, 'src': v})
+    except Exception as ex:
+      dbg_log('warn', 'синхронізація: правку «%s» не застосовано: %s' % (fn, ex))
+      return False
+    if fn in CODE_OVR:
+      last[k] = hashlib.sha1(CODE_OVR[fn].encode('utf8')).hexdigest()[:12]
+    return True
+
+
 def _sync_apply_one(st, k, r):
   """Застосовує один регістр до локальної бібліотеки/налаштувань. Повертає True, якщо щось змінилось."""
   v, last = r['v'], st['last']
@@ -10889,6 +11788,8 @@ def _sync_apply_one(st, k, r):
         le['order'] = o
       last[k] = json.dumps([_kid(lk) for lk, _le in mem])
     return True
+  if kind in ('cx', 'co'):
+    return _sync_apply_sites(st, k, kind, '/'.join(parts[1:]), v)
   kid = parts[1]
   if kind == 'i':
     key, e = _sync_find(kid)
@@ -12527,9 +13428,63 @@ def dbg_run(mode, code, remote=None):
   return {'ok': True}
 
 
+DBG_TICKETS = {}  # одноразові дозволи: жетон → (шлях, строк). Дають відкрити в браузері ЛИШЕ одну адресу, і лише з дебаг-меню
+
+
+def dbg_ticket_ok(path, tok):
+  now = time.time()
+  for k in [k for k, v in DBG_TICKETS.items() if v[1] < now]:
+    DBG_TICKETS.pop(k, None)
+  v = DBG_TICKETS.get(tok or '')
+  return bool(v and v[0] == path and v[1] > now)
+
+
+def dbg_open_ext(b):
+  """Дебаг-меню: відкрити адресу цього сервера в браузері або папку в провіднику / «Файлах»."""
+  kind, val = str(b.get('kind') or ''), str(b.get('value') or '').strip()
+  if kind == 'url':
+    u = urlparse(val)
+    if u.scheme != 'http' or (u.hostname or '') not in ('127.0.0.1', 'localhost') or (u.port or 80) != PORT:
+      raise ValueError('Це не адреса програми')
+    url = val
+    if PC_KEY:
+      tok = secrets.token_urlsafe(18)
+      DBG_TICKETS[tok] = (u.path or '/', time.time() + 900)
+      url = '%s://%s%s?%s' % (u.scheme, u.netloc, u.path or '/', urlencode([(a, c) for a, c in parse_qsl(u.query) if a != 'dk'] + [('dk', tok)]))
+    fn = BROWSER_PROVIDER.get('fn')
+    if not fn:
+      return {'ok': False, 'err': 'Браузер недоступний'}
+    r = fn(url, True)
+    return {'ok': bool(r.get('ok')) if isinstance(r, dict) else True, 'err': (r.get('err') if isinstance(r, dict) else '') or ''}
+  if kind == 'dir':
+    base = os.path.abspath(BASE_DIR)
+    path = os.path.abspath(val)
+    if os.path.normcase(path) != os.path.normcase(base) and not os.path.normcase(path).startswith(os.path.normcase(base) + os.sep):
+      raise ValueError('Лише папка програми')
+    if not os.path.isdir(path):
+      raise ValueError('Папки не існує')
+    if IOS_APP:
+      fn = BROWSER_PROVIDER.get('fn')
+      r = fn('shareddocuments://' + quote(path), True) if fn else {'ok': False}
+      return {'ok': bool(r.get('ok')) if isinstance(r, dict) else True, 'err': (r.get('err') if isinstance(r, dict) else '') or ''}
+    if sys.platform.startswith('win'):
+      os.startfile(path)  # noqa
+    elif sys.platform == 'darwin':
+      subprocess.Popen(['open', path])
+    else:
+      subprocess.Popen(['xdg-open', path])
+    return {'ok': True, 'err': ''}
+  raise ValueError('Невідомий тип')
+
+
 def api_dbg(op, b):
   if not dbg_on():
     return {'ok': False, 'error': 'Дебаг вимкнено в налаштуваннях'}
+  if op == 'open':
+    try:
+      return dbg_open_ext(b)
+    except Exception as ex:
+      return {'ok': False, 'error': str(ex)}
   if op == 'run':
     return dbg_run(str(b.get('mode') or 'cmd'), b.get('code'))
   if op == 'log':
@@ -12963,6 +13918,9 @@ def start():
   except Exception:
     pass
   notifs_load()
+  sites_state_load()
+  code_load()
+  custom_load()
   _jobs_load()
   crash_init()
   _sweep_tmp()
@@ -12979,6 +13937,7 @@ def start():
   watchdog_start()
   threading.Thread(target=_meta_refresh_loop, daemon=True).start()
   threading.Thread(target=_thumb_gc, daemon=True).start()
+  threading.Thread(target=_sites_loop, daemon=True).start()
   AC['gen'] += 1
   threading.Thread(target=_autocheck_loop, args=(AC['gen'],), daemon=True).start()
   print(f'✅ Додаток запущено: http://{HOST}:{PORT}/')
@@ -13281,6 +14240,119 @@ body.pl{overflow:hidden!important}
 .stsel select{appearance:none;-webkit-appearance:none;background:var(--s2,#20232f);border:1px solid rgba(255,255,255,.08);color:inherit;border-radius:11px;padding:8px 28px 8px 12px;font:inherit;font-size:13px;font-weight:600;max-width:160px;min-width:0}
 .stsel::after{content:'';position:absolute;right:11px;top:50%;width:6px;height:6px;border-right:2px solid var(--mu);border-bottom:2px solid var(--mu);transform:translateY(-70%) rotate(45deg);pointer-events:none}
 .stsel.offd{opacity:.5}
+/* ── Сайти та плеєри (stx-) ── */
+.stx-wrap{max-width:1100px;margin:0 auto;padding:4px 0 40px}
+.stx-load{padding:40px 16px;text-align:center;color:var(--mu)}
+.stx-top{display:flex;align-items:center;gap:14px;margin:8px 16px;flex-wrap:wrap}
+.stx-sum{flex:1;min-width:220px}.stx-sum b{display:block;font-size:16px}.stx-sum span{font-size:12px;color:var(--mu);line-height:1.4}
+.stx-all.busy .i,.stx-ib.busy .i{animation:spin 1s linear infinite}
+.stx-sched{margin:8px 16px;background:var(--s1,#171923);border-radius:16px;overflow:hidden}
+.stx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));gap:12px;margin:12px 16px;align-items:start}
+.stx-card{background:var(--s1,#171923);border-radius:16px;overflow:hidden;border:1px solid transparent;transition:border-color .25s}
+.stx-card.stx-err{border-color:rgba(255,107,107,.45)}.stx-card.stx-warn{border-color:rgba(255,193,94,.4)}
+.stx-hd{display:flex;align-items:center;gap:12px;padding:14px 16px}
+.stx-mk{flex:none}
+.stx-ht{flex:1;min-width:0}.stx-ht b{display:block;font-size:16px}
+.stx-kind{display:inline-block;margin-top:3px;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.08);color:var(--mu)}
+.stx-kind.default{background:rgba(120,160,255,.16);color:#9db8ff}.stx-kind.modified{background:rgba(255,193,94,.18);color:#ffc15e}.stx-kind.custom{background:rgba(120,220,160,.16);color:#7fe0a8}
+.stx-ib{width:38px;height:38px;flex:none;border:0;border-radius:12px;background:var(--s2,#20232f);color:inherit;display:grid;place-items:center;cursor:pointer}
+.stx-ib .i{width:19px;height:19px}
+.stx-row{display:flex;align-items:center;gap:10px;padding:11px 16px;border-top:1px solid #ffffff12;flex-wrap:wrap}
+.stx-row.dis{opacity:.55}
+.stx-rt{flex:1;min-width:140px}.stx-rt b{display:block;font-size:14px;font-weight:600}.stx-rt span{display:block;font-size:12px;color:var(--mu);line-height:1.35}
+.stx-pt{padding:10px 16px 6px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--mu);border-top:1px solid #ffffff12;background:#ffffff05}
+.stx-pl{background:#ffffff05;border-top-color:#ffffff0a}
+.stx-sw input{width:46px;height:28px;border-radius:14px}.stx-sw input::after{width:24px;height:24px}.stx-sw input:checked::after{left:20px}
+.stx-chip{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:999px;padding:6px 8px 6px 10px;font:inherit;font-size:12px;font-weight:600;cursor:pointer;color:inherit;background:var(--s2,#20232f);max-width:100%}
+.stx-chip small{font-size:11px;font-weight:500;opacity:.7;white-space:nowrap}.stx-chip em{font-style:normal;opacity:.55;font-size:15px;line-height:1}
+.stx-dot{width:8px;height:8px;border-radius:50%;background:#8a90a6;flex:none}
+.stx-chip.ok .stx-dot,.stx-sh-st.ok .stx-dot{background:#5fd38d;box-shadow:0 0 0 3px rgba(95,211,141,.18)}
+.stx-chip.warn .stx-dot,.stx-sh-st.warn .stx-dot{background:#ffc15e;box-shadow:0 0 0 3px rgba(255,193,94,.18)}
+.stx-chip.err .stx-dot,.stx-sh-st.err .stx-dot{background:#ff6b6b;box-shadow:0 0 0 3px rgba(255,107,107,.2)}
+.stx-chip.run .stx-dot,.stx-sh-st.run .stx-dot{background:#7fb0ff;animation:stxp 1s ease-in-out infinite}
+@keyframes stxp{50%{opacity:.25;transform:scale(.7)}}
+.stx-chip.err{background:rgba(255,107,107,.14)}.stx-chip.warn{background:rgba(255,193,94,.13)}.stx-chip.ok{background:rgba(95,211,141,.12)}
+
+.stx-hd{padding:0;gap:0}
+.stx-hdb{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:14px 8px 14px 16px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.stx-hd>.stx-ib{margin:0 12px 0 4px}
+.stx-ht{flex:1;min-width:0;display:block}.stx-ht>b{display:block;font-size:16px}
+.stx-sub{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px}.stx-sub .stx-kind{margin:0}
+.stx-mini{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:var(--mu)}
+.stx-mini.ok{color:#5fd38d}.stx-mini.warn{color:#ffc15e}.stx-mini.err{color:#ff7b7b}
+.stx-mini .stx-dot{width:7px;height:7px}
+.stx-off{font-size:11px;color:var(--mu)}
+.stx-cv{flex:none;display:grid;place-items:center;width:28px;height:28px;color:var(--mu)}.stx-cv .i{width:20px;height:20px;transition:transform .25s}
+.stx-card.open .stx-cv .i{transform:rotate(180deg)}
+.stx-fold{display:grid;grid-template-rows:0fr;transition:grid-template-rows .28s cubic-bezier(.2,.8,.2,1)}
+.stx-fold>div{overflow:hidden;min-height:0}
+.stx-card.open .stx-fold{grid-template-rows:1fr}
+.stx-ib.sm{width:32px;height:32px;border-radius:10px}.stx-ib.sm .i{width:17px;height:17px}
+.stx-mod{font-style:normal;font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(255,193,94,.2);color:#ffc15e;margin-left:4px;vertical-align:1px}
+.stx-edo{align-items:stretch;justify-content:center;padding:0}
+.stx-ed{width:100%;max-width:1100px;height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--s1,#171923);padding:14px 14px calc(12px + env(safe-area-inset-bottom,0px));gap:8px;overflow:auto;animation:stxu .22s cubic-bezier(.2,.8,.2,1)}
+@media (min-width:760px){.stx-edo{align-items:center;padding:3vh 0}.stx-ed{height:min(92vh,980px);border-radius:22px}}
+.stx-ed .stx-sh-hd{margin:0}.stx-ed .stx-sh-hd span{display:block;margin-top:3px}.stx-ed code{font:12px ui-monospace,Menlo,Consolas,monospace;background:#ffffff0f;padding:1px 6px;border-radius:6px;color:var(--fg,#e8e9ef)}
+.stx-ed .stx-sh-hd>div>span{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:5px}.stx-ed .stx-sh-hd>div>span .stx-kind{margin:0}
+.stx-ing{display:inline;color:#ffc15e;font-size:12px}
+.stx-uc{display:flex;gap:6px;overflow-x:auto;padding:2px 0 4px;flex:none;scrollbar-width:none;-webkit-overflow-scrolling:touch}.stx-uc::-webkit-scrollbar{display:none}
+.stx-u{flex:none;border:0;border-radius:999px;padding:7px 12px;font:inherit;font-size:12.5px;font-weight:600;background:var(--s2,#20232f);color:inherit;cursor:pointer;white-space:nowrap;position:relative}
+.stx-u.on{background:var(--ac,#6c8cff);color:#fff}.stx-u i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#ffc15e;margin-left:6px;vertical-align:1px}
+.stx-tb{display:flex;gap:8px;flex-wrap:wrap;flex:none}.stx-tb .btn{flex:0 1 auto}.stx-tb .btn[disabled]{opacity:.5}
+.stx-tb .btn.pri{background:var(--ac,#6c8cff);color:#fff}.stx-tb .btn.dng{color:#ff8b8b}
+.stx-eerr{flex:none;padding:9px 12px;border-radius:12px;background:rgba(255,107,107,.14);color:#ff9b9b;font-size:13px;line-height:1.4;word-break:break-word}
+.stx-dirty{flex:none;font-size:12px;color:#ffc15e}
+.stx-cw{flex:1;min-height:180px;display:flex;border-radius:12px;background:#0b0c11;overflow:hidden}
+.stx-code,.stx-ta{flex:1;margin:0;min-width:0;border:0;background:none;color:#d6d9e6;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2;overflow:auto;-webkit-overflow-scrolling:touch}
+.stx-code{padding:10px 0;white-space:pre;user-select:text;-webkit-user-select:text;counter-reset:none}
+.stx-l{display:block;padding:0 14px 0 0;min-width:max-content}.stx-l i{display:inline-block;width:46px;padding-right:12px;text-align:right;font-style:normal;color:#5d6380;user-select:none;-webkit-user-select:none}
+.stx-l.stx-cm{color:#7a8299}
+.stx-ta{padding:10px 12px;white-space:pre;resize:none;outline:none;overflow:auto;font-size:16px}
+@media (min-width:760px){.stx-ta{font-size:12.5px}}
+.stx-erp{flex:none;border-radius:12px;background:var(--s2,#20232f);padding:0 12px}.stx-erp summary{padding:10px 0;font-size:13px;font-weight:600;cursor:pointer}
+.stx-eri{padding-bottom:10px}.stx-erp .stx-pre{max-height:220px;margin:0}
+
+.stx-tools{margin-top:0}
+.stx-fl{display:block;margin:10px 0}.stx-fl>span{display:block;font-size:12px;color:var(--mu);margin-bottom:5px}
+.stx-in{width:100%;box-sizing:border-box;border:1px solid #ffffff1f;border-radius:12px;background:var(--s2,#20232f);color:inherit;font:inherit;font-size:16px;padding:11px 13px;outline:none}
+.stx-in:focus{border-color:var(--ac,#6c8cff)}
+.stx-rd{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;margin-top:6px;border:1px solid #ffffff1a;border-radius:12px;cursor:pointer;background:var(--s2,#20232f)}
+.stx-rd input{margin-top:3px;accent-color:var(--ac,#6c8cff)}.stx-rd b{display:block;font-size:14px}.stx-rd small{display:block;font-size:12px;color:var(--mu);line-height:1.4;margin-top:2px}
+.stx-rd:has(input:checked){border-color:var(--ac,#6c8cff);background:rgba(108,140,255,.1)}
+.stx-sh .stx-act{margin-top:12px}
+.stx-note{margin:6px 16px 0;font-size:12px;color:var(--mu);line-height:1.45}
+.stx-ov{position:fixed;inset:0;z-index:2500;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center;animation:stxf .18s}
+@keyframes stxf{from{opacity:0}}
+.stx-sh{width:100%;max-width:560px;max-height:88vh;max-height:88dvh;overflow:auto;-webkit-overflow-scrolling:touch;background:var(--s1,#171923);border-radius:22px 22px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom,0px));animation:stxu .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes stxu{from{transform:translateY(40px);opacity:0}}
+@media (min-width:700px){.stx-ov{align-items:center}.stx-sh{border-radius:22px;max-height:80vh}}
+.stx-sh-hd{display:flex;gap:10px;align-items:flex-start;margin-bottom:10px}.stx-sh-hd>div{flex:1;min-width:0}.stx-sh-hd b{display:block;font-size:17px}.stx-sh-hd span{font-size:12px;color:var(--mu)}
+.stx-sh-st{display:flex;align-items:center;gap:8px;font-size:15px;margin-bottom:6px}
+.stx-sh .grab{margin:-8px 0 0}
+.stx-x{display:none!important}
+@media (min-width:700px){.stx-sh .grab{display:none}.stx-x{display:grid!important}}
+html[data-pc] .stx-sh .grab{display:none}html[data-pc] .stx-x{display:grid!important}
+.stx-sh{touch-action:pan-y}
+.stx-bdg{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;margin-left:4px;border-radius:9px;background:var(--ac,#7c6cff);color:#fff;font-size:11px;font-weight:700}
+.stx-pkg{display:grid;gap:10px;margin:6px 0 4px}
+@media (min-width:700px){.stx-pk{max-width:640px}.stx-pkg{grid-template-columns:1fr 1fr}}
+.stx-pkt{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:12px;border-radius:16px;border:1px solid #ffffff14;background:linear-gradient(135deg,#ffffff0d,#ffffff05);color:inherit;font:inherit;cursor:pointer;transition:transform .15s,border-color .15s,background .15s}
+.stx-pkt:hover,.stx-pkt:focus-visible{border-color:var(--ac,#7c6cff);background:#7c6cff1c;transform:translateY(-1px);outline:none}
+.stx-pkt:active{transform:scale(.98)}
+.stx-pkm{width:42px!important;height:42px!important;border-radius:13px!important;font-size:16px!important}
+.stx-pkx{flex:1;min-width:0}.stx-pkx b{display:block;font-size:15px}.stx-pkx small{display:block;margin-top:2px;font-size:12px;color:var(--mu)}
+.stx-pkp{flex:none;display:inline-flex;align-items:center;gap:4px;padding:6px 11px;border-radius:999px;background:var(--ac,#7c6cff);color:#fff;font-size:12.5px;font-weight:600}.stx-pkp .i{width:14px;height:14px}
+.stx-pke{display:flex;flex-direction:column;align-items:center;gap:6px;padding:26px 10px 18px;text-align:center}.stx-pke small{color:var(--mu);font-size:12.5px}
+.stx-pkok{display:grid;place-items:center;width:46px;height:46px;border-radius:50%;background:#5fd38d26;color:#5fd38d}.stx-pkok .i{width:24px;height:24px}
+.stx-stale{margin:0 0 10px;padding:10px 12px;border-radius:14px;background:#ffc15e1c;border:1px solid #ffc15e55}.stx-stale b{display:block;font-size:13.5px;color:#ffc15e}.stx-stale span{display:block;margin:3px 0 8px;font-size:12.5px;line-height:1.4}.stx-stale .stx-act{flex-wrap:wrap}
+.stx-msg{margin:4px 0 10px;font-size:13px;line-height:1.45;word-break:break-word}
+.stx-dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:8px 0 12px;font-size:13px}.stx-dl dt{color:var(--mu)}.stx-dl dd{margin:0;text-align:right}
+.stx-eh{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0}
+.stx-pre{margin:0 0 12px;padding:10px 12px;border-radius:12px;background:#0b0c11;color:#ffb3b3;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;user-select:text;-webkit-user-select:text}
+.stx-act{display:flex;gap:8px}.stx-act .btn{flex:1}
+@media (max-width:480px){.stx-row{padding:10px 14px}.stx-chip small{display:none}}
+@media (prefers-reduced-motion:reduce){.stx-chip.run .stx-dot,.stx-ov,.stx-sh{animation:none}}
+
 .lvsub{font-size:11.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mu);padding:14px 16px 6px;border-top:1px solid #ffffff12}
 .stcap{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mu);margin:22px 20px 2px}
 html[data-pc] .net:not(.offline){display:none}
@@ -14076,7 +15148,19 @@ body{padding-left:var(--lft);padding-right:var(--rgt)}
 .dbr .tm{opacity:.45;font-style:normal;flex:none}
 .dbr .sb{font-style:normal;flex:none;font-size:10px;padding:1px 5px;border-radius:5px;background:rgba(120,160,255,.22);color:#9db8ff}
 .dbr.spy .sb{background:rgba(120,220,160,.2);color:#7fe0a8}
-.dbr .tx{white-space:pre-wrap;word-break:break-word;min-width:0}
+.dbr .tx{white-space:pre-wrap;word-break:break-word;min-width:0;flex:1}
+.dbr.dgrp{flex-wrap:wrap;background:linear-gradient(90deg,rgba(255,255,255,.035),transparent)}
+.dbr .cnt{flex:none;order:3;display:inline-flex;align-items:center;gap:2px;border:0;border-radius:999px;padding:1px 6px 1px 8px;font:600 11px/1.5 inherit;background:rgba(255,255,255,.1);color:inherit;cursor:pointer;align-self:center}
+.dbr .cnt svg{width:12px;height:12px;transition:transform .2s}.dbr.open .cnt svg{transform:rotate(180deg)}
+.dbr.lwarn .cnt{background:rgba(255,193,94,.22);color:#ffc15e}.dbr.lerr .cnt{background:rgba(255,123,123,.22);color:#ff7b7b}
+.dbr .grl{flex-basis:100%;order:5;margin:3px 0 4px 4.2em;padding-left:10px;border-left:2px solid rgba(255,255,255,.12);display:flex;flex-direction:column;gap:2px;opacity:.85}
+.dbr .gr{display:flex;gap:8px;font-size:.92em}.dbr .gr i{opacity:.5;font-style:normal;flex:none}.dbr .gr span{white-space:pre-wrap;word-break:break-word;min-width:0}
+.dbr .tx a.dbgurl,.dbr .tx a.dbgdir{display:inline-flex;align-items:center;gap:6px;max-width:100%;vertical-align:middle;margin:1px 0;padding:3px 10px 3px 6px;border-radius:10px;text-decoration:none;word-break:normal;background:rgba(127,176,255,.13);color:#9cc2ff;border:1px solid rgba(127,176,255,.25);transition:background .15s,transform .1s}
+.dbr .tx a.dbgurl:hover,.dbr .tx a.dbgdir:hover{background:rgba(127,176,255,.24)}.dbr .tx a.dbgurl:active,.dbr .tx a.dbgdir:active{transform:scale(.98)}
+.dbr .tx a.dbgdir{background:rgba(255,200,90,.13);color:#ffd27a;border-color:rgba(255,200,90,.3)}.dbr .tx a.dbgdir:hover{background:rgba(255,200,90,.24)}
+.dbr .tx a.loc{background:rgba(120,220,160,.13);color:#8fe3b2;border-color:rgba(120,220,160,.3)}
+.dbr a .ud{display:grid;place-items:center;width:22px;height:22px;border-radius:7px;background:rgba(255,255,255,.1);flex:none}.dbr a .ud svg{width:14px;height:14px}
+.dbr a .uh{font-weight:600;flex:none}.dbr a .up{opacity:.7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .dbr.lerr .tx{color:#ff7b7b}.dbr.lwarn .tx{color:#ffc15e}.dbr.lin .tx{color:#9db8ff}.dbr.lres .tx{color:#7fe0a8}.dbr.lsys .tx{opacity:.6;font-style:italic}
 .dbgqk,.dbgflt,.dbgpt{flex:none;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;touch-action:pan-x;scrollbar-width:none;cursor:grab}
 .dbgqk{display:flex;gap:6px;padding:6px 12px}
@@ -14109,7 +15193,7 @@ body{padding-left:var(--lft);padding-right:var(--rgt)}
 @media (min-width:700px){.dbglog{font-size:13px}.dbgpg .dbglog,.dbgpg .dbgin,.dbgpg .dbgflt,.dbgpg .dbgqk,.dbgpg .dbgpt{width:100%;max-width:1100px;margin-left:auto;margin-right:auto}}
 @media (max-width:699px) and (orientation:landscape){.dbgfl{height:calc(100vh - 16px)}}
 .dbgfl{padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
-.dbr .tx a.dbgurl{color:#7fb0ff;text-decoration:underline;cursor:pointer;word-break:break-all}
+
 .grp .row .ri{width:22px;height:22px;flex:none;color:var(--mu)}.grp .row .ri svg{width:100%;height:100%}
 body.dbgon #toast{z-index:3100}
 body.dbgflon .dbgfab,body.dbgon .dbgfab{display:none}
@@ -14166,6 +15250,7 @@ button:active,.card:active,.btn:active,.ib:active,#tabs a:active,.dchip:active{t
 .site.aniliberty{background:linear-gradient(135deg,#5b8cff,#8f5bff)}
 .site.animru{background:linear-gradient(135deg,#17c3a3,#2f8fd8)}
 .site.animevost{background:linear-gradient(135deg,#f5a524,#e5484d)}
+.site[class*=" c_"]{background:linear-gradient(135deg,#7c8aa5,#4b5675)}
 .site.other{background:#4a4f6a}
 .lgopt.dis{opacity:.4;pointer-events:none}
 .site.lg,.site.lg.yummyani,.site.lg.aniliberty,.site.lg.animru,.site.lg.animevost{background:#12141cd9;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);padding:0;overflow:hidden;place-items:stretch}
@@ -14959,6 +16044,8 @@ const ICONS = {
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   chev: '<path d="m6 9 6 6 6-6"/>',
+  code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
+  chevr: '<path d="m9 6 6 6-6 6"/>',
   star: '<path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9 6.8 19.7l1-5.9L3.5 9.7l5.9-.8z"/>',
   sort: '<path d="M7 4v16M7 4 4 7M7 4l3 3M17 20V4M17 20l-3-3M17 20l3-3"/>',
   vlist: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" stroke-width="2.4"/>',
@@ -15068,7 +16155,7 @@ function route() {
   if (m) return {name: 'detail', id: m[1]};
   const g = location.hash.match(/^#\/g\/(\w+)/);
   if (g) return {name: 'group', id: g[1]};
-  const t = location.hash.match(/^#\/(search|new|devices|settings|storage|remote)/);
+  const t = location.hash.match(/^#\/(search|new|devices|settings|storage|sites|remote)/);
   return t ? {name: t[1]} : {name: 'home'};
 }
 const NETLBL = {wifi: 'Wi‑Fi', cell: 'Cellular', offline: 'Offline', online: 'Online', unknown: '—'};
@@ -15157,7 +16244,7 @@ document.addEventListener('pointerdown', ev => {  // перетягування 
 /* кожна вкладка нижнього меню пам'ятає, де ви були (відкрите аніме в бібліотеці тощо) */
 const TABMEM = {};
 // аніме/група належить вкладці, з якої його відкрили (пошук, новинки…), а не завжди «Бібліотеці»
-const tabName = n => n === 'storage' ? 'settings' : n === 'remote' ? 'devices' : n;
+const tabName = n => (n === 'storage' || n === 'sites') ? 'settings' : n === 'remote' ? 'devices' : n;
 let CURTAB = (() => { const n = route().name; return n === 'detail' || n === 'group' ? 'home' : tabName(n); })();
 const tabOf = () => CURTAB;
 TABMEM[CURTAB] = location.hash || '#/';
@@ -15272,13 +16359,14 @@ function descFit() {  // згорнутий опис: у DOM лишається 
 }
 window.addEventListener('resize', () => { if (document.querySelector('.desc[data-fit]')) descFit(); });
 function render() {
+  sitesSync();
   document.documentElement.classList.toggle('nosb', S.set.show_scrollbar !== true);
   if (PC_APP && window.__curApply) window.__curApply();
   if (DR.on) return;  // триває перетягування картки
   if (S.ps) { const r0 = route(); if (r0.name === 'detail' && r0.id === S.ps.id) psTouch(); }  // поки ви в цьому аніме — сеанс живий
   if (S.reorder && !LAY.cur) { LAY.cur = laySnap(); LAY.undo = []; LAY.redo = []; } else if (!S.reorder && LAY.cur) layCommit();
   const r = route();
-  const pages = {remote: rmHTML, detail: () => detailHTML(r.id), search: searchHTML, new: newHTML, devices: devicesHTML, settings: settingsHTML, storage: storageHTML, group: () => groupHTML(r.id)};
+  const pages = {remote: rmHTML, detail: () => detailHTML(r.id), search: searchHTML, new: newHTML, devices: devicesHTML, settings: settingsHTML, storage: storageHTML, sites: stxHTML, group: () => groupHTML(r.id)};
   const root = $('#root');
   ENTER = S.enterPending; S.enterPending = false;
   const ekey = r.name + ':' + (r.id || '') + (r.name === 'home' ? ':' + S.libTab : '');
@@ -15318,12 +16406,13 @@ function render() {
     }
     S.origTab = om[r.id] || (dit.temp ? 'search' : 'home');
   }
-  const tab = r.name === 'detail' ? S.origTab : r.name === 'storage' ? 'settings' : r.name === 'group' ? 'home' : r.name === 'remote' ? 'devices' : r.name;
+  const tab = r.name === 'detail' ? S.origTab : (r.name === 'storage' || r.name === 'sites') ? 'settings' : r.name === 'group' ? 'home' : r.name === 'remote' ? 'devices' : r.name;
   if (r.name === 'settings' || r.name === 'storage') storLoad();
   if (r.name === 'settings') sepPaint();
   if (S.tabKey !== tab) { S.tabKey = tab; $('#tabs').innerHTML = tabsHTML(tab); }
   root.classList.toggle('detail', r.name === 'detail');
-  root.classList.toggle('settings-pg', r.name === 'settings' || r.name === 'storage' || r.name === 'devices');
+  root.classList.toggle('settings-pg', r.name === 'settings' || r.name === 'storage' || r.name === 'sites' || r.name === 'devices');
+  if (r.name === 'sites') stxEnter(); else S.stx.in = false;
   root.classList.toggle('fill', r.name === 'home' || r.name === 'group');
   if (r.name === 'detail') { const wid = r.id; clearTimeout(S._wt); S._wt = setTimeout(() => { const q = route(); if (q.name === 'detail' && q.id === wid) maybeWarm(wid); }, 1200); }
   if (dit) { const b = $('#epscr'); if (b) { if (S.scrollEp && S.scrollEp.kid === dit.id) b._k = dit.id; else epAutoScroll(b, dit.id); } }
@@ -15418,8 +16507,25 @@ function dlHdrSync() {  // кнопка черги в шапці вкладок 
 function pageHead(t) { return `<div class="bar"><h1>${t}</h1>${netHTML()}${dlHdrBtn()}</div>`; }
 const SITE_LIST = [['aniliberty', 'AniLiberty'], ['yummyani', 'YummyAnime'], ['animevost', 'AnimeVost'], ['animru', 'Anim-RU']];
 function siteRank(id) { const o = S.set.site_order || []; const i = o.indexOf(id); return i < 0 ? 99 : i; }
-function siteList() { return SITE_LIST.slice().sort((a, b) => siteRank(a[0]) - siteRank(b[0])); }  // порядок — як у налаштуваннях
+function siteOnFor(id, what) { const c = (S.set.site_cfg || {})[id]; return !(c && c[what] === false); }
+function siteList(what) { return SITE_LIST.filter(x => !what || siteOnFor(x[0], what)).sort((a, b) => siteRank(a[0]) - siteRank(b[0])); }  // порядок — як у налаштуваннях
 const SITE_MARK = {yummyani: 'Y', aniliberty: 'AL', animru: 'A', animevost: 'V'};
+let SITES_SIG = '';
+function sitesSync() {  // список сайтів приходить із сервера: типові (крім видалених) + власні
+  const m = S.set && S.set.sites_meta; if (!Array.isArray(m) || !m.length) return;
+  const sig = JSON.stringify(m); if (sig === SITES_SIG) return; SITES_SIG = sig;
+  SITE_LIST.splice(0, SITE_LIST.length, ...m.map(x => [x[0], x[1]]));
+  let css = '';
+  m.forEach(([id, nm, ic]) => {
+    if (ic && ic.text) {  // власний сайт: значок задається в коді сайту (SITE.icon)
+      SITE_MARK[id] = ic.text;
+      const c1 = /^#[0-9a-f]{3,8}$/i.test(ic.color || '') ? ic.color : '#7c8aa5', c2 = /^#[0-9a-f]{3,8}$/i.test(ic.color2 || '') ? ic.color2 : c1;
+      css += `.site.${id}{background:linear-gradient(135deg,${c1},${c2})!important}`;
+    } else if (!SITE_MARK[id] || /^c_/.test(id)) SITE_MARK[id] = (String(nm).trim().slice(0, 1) || '?').toUpperCase();
+  });
+  let st = document.getElementById('stx-icons'); if (!st) { st = document.createElement('style'); st.id = 'stx-icons'; document.head.appendChild(st); }
+  st.textContent = css;
+}
 const normU = u => String(u || '').replace(/^https?:\/\/(www\.)?/, '').replace(/\/anime\/releases\/release\/([^/?#]+)(\/episodes)?/, '/anime/releases/$1').replace(/\/(episodes)?\/?$/, '').replace(/\/page-\d+-/, '/');
 function inLib(its) {
   const set = new Set(its.map(x => normU(x.url)));
@@ -15429,7 +16535,7 @@ function filHTML() {
   const Q = S.search, sites = (Q.res && Q.res.sites) || {};
   const mix = !Q.sel.size;
   let h = `<button class="fc mix${mix ? ' on' : ''}" data-act="sfil" data-s="">${ico('globe')}Mix</button>`;
-  h += siteList().map(([id, nm]) => {
+  h += siteList('search').map(([id, nm]) => {
     const st = sites[id], on = Q.sel.has(id);
     const tail = !st ? '' : st.state === 'run' ? `<span class="spin">${ico('spinner')}</span>` : st.state === 'err' ? `<span title="${esc(st.err)}">${ico('alert')}</span>` : `<small>${st.n}</small>`;
     return `<button class="fc${on ? ' on' : ''}${!mix && !on ? ' off' : ''}" data-act="sfil" data-s="${id}"><span class="site ${id}">${SITE_MARK[id]}</span>${nm}${tail}</button>`;
@@ -15523,8 +16629,8 @@ function searchHTML() {
 // ─────────── Новинки: каталоги онгоїнгів на сайтах ───────────
 const NW_SORTS = [['def', 'Як на сайті'], ['year', 'Новіші за роком'], ['title', 'За назвою А–Я'], ['rating', 'За рейтингом']];
 const nwKey = t => String(t || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-яіїєґ0-9]+/g, '');
-function nwSite() { return S.nw.site || (S.nw.site = (() => { try { return localStorage.getItem('nwsite'); } catch (e) { return null; } })() || 'mix'); }
-function nwSites() { return nwSite() === 'mix' ? siteList().map(x => x[0]) : [nwSite()]; }
+function nwSite() { const v = S.nw.site || (S.nw.site = (() => { try { return localStorage.getItem('nwsite'); } catch (e) { return null; } })() || 'mix'); if (v !== 'mix' && !siteOnFor(v, 'news')) return S.nw.site = 'mix'; return v; }
+function nwSites() { return nwSite() === 'mix' ? siteList('news').map(x => x[0]) : [nwSite()]; }
 function nwSD(s) { return S.nw.data[s] || (S.nw.data[s] = {items: [], page: 0, more: true, loading: false, err: '', t: 0, tries: 0, hyd: false}); }
 function nwHydrate(s) {  // показуємо останній відомий список одразу, поки оновлюється
   const D = nwSD(s); if (D.hyd) return; D.hyd = true;
@@ -15610,7 +16716,7 @@ function nwCtlHTML() {
   const D = nwD(), f = S.nw.f, cnt = nwFilterCount(), cur = nwSite();
   const uniq = fn => [...new Set(D.items.flatMap(fn).filter(Boolean))];
   const years = uniq(x => [x.year]).sort((a, b) => b - a).map(String), types = uniq(x => [x.type]).sort(), genres = uniq(x => x.genres || []).sort((a, b) => a.localeCompare(b, 'uk'));
-  let h = `<div class="sfil"><button class="fc mix${cur === 'mix' ? ' on' : ''}" data-act="nsite" data-s="mix">${ico('globe')}Mix</button>${siteList().map(([id, nm]) => `<button class="fc${cur === id ? ' on' : cur !== 'mix' ? ' off' : ''}" data-act="nsite" data-s="${id}"><span class="site ${id}">${SITE_MARK[id]}</span>${nm}</button>`).join('')}</div>
+  let h = `<div class="sfil"><button class="fc mix${cur === 'mix' ? ' on' : ''}" data-act="nsite" data-s="mix">${ico('globe')}Mix</button>${siteList('news').map(([id, nm]) => `<button class="fc${cur === id ? ' on' : cur !== 'mix' ? ' off' : ''}" data-act="nsite" data-s="${id}"><span class="site ${id}">${SITE_MARK[id]}</span>${nm}</button>`).join('')}</div>
     <div class="sortrow"><button class="tg${S.nw.open || cnt ? ' on' : ''}" data-act="nfilt">Фільтри${cnt ? ' · ' + cnt : ''}</button>
       <button class="tg${f.hide ? ' on' : ''}" data-act="nhide">Без наявних</button>
       <span class="ntime">${D.t ? 'Оновлено ' + nwTime(D.t) : ''}</span>
@@ -15762,6 +16868,274 @@ function siteGroupHTML() {
     </div></div></div>`;
 }
 
+/* ───────── Сайти та плеєри (всі імена з префіксом stx) ───────── */
+S.stx = {data: null, loading: false, last: 0, busy: new Set(), sheet: null, ed: null, open: (() => { try { return new Set(JSON.parse(localStorage.getItem('stxopen') || '[]')); } catch (e) { return new Set(); } })()};
+const STX_LBL = {ok: 'Працює', warn: 'Увага', err: 'Не працює', unk: 'Не перевірено', run: 'Перевірка…'};
+const STX_KIND = {default: 'Типовий', modified: 'Типовий (змінений)', custom: 'Власний'};
+function stxNavSub() {
+  const d = S.stx.data; if (!d) return 'Пошук, новинки, плеєри та їхній стан';
+  const bad = stxAll(d).filter(x => x.st && (x.st.state === 'err' || x.st.state === 'warn')).length;
+  return bad ? 'Є проблеми: ' + bad : 'Пошук, новинки, плеєри та їхній стан';
+}
+function stxAll(d) {
+  const a = [];
+  d.sites.forEach(s => { if (s.search) a.push({k: 'site:' + s.id + ':search', st: s.search.st}); if (s.news) a.push({k: 'site:' + s.id + ':news', st: s.news.st}); });
+  Object.keys(d.players).forEach(pk => a.push({k: 'player:' + pk, st: d.players[pk].st}));
+  return a;
+}
+function stxGet(k) {
+  const d = S.stx.data; if (!d) return null;
+  const p = k.split(':');
+  if (p[0] === 'player') return d.players[p[1]] ? d.players[p[1]].st : null;
+  const s = d.sites.find(x => x.id === p[1]); const f = s && s[p[2]];
+  return f ? f.st : null;
+}
+function stxTitle(k) {
+  const d = S.stx.data, p = k.split(':');
+  if (p[0] === 'player') return d && d.players[p[1]] ? d.players[p[1]].name : p[1];
+  const s = d && d.sites.find(x => x.id === p[1]);
+  return (s ? s.name : p[1]) + ' · ' + (p[2] === 'search' ? 'пошук' : 'новинки');
+}
+function stxChip(k) {
+  const o = stxGet(k), st = S.stx.busy.has(k) ? 'run' : (o && o.state) || 'unk';
+  const when = o && o.t && st !== 'run' && st !== 'unk' ? ago(o.t) : '';
+  return `<button class="stx-chip ${st}" data-act="stxinfo" data-k="${esc(k)}" aria-label="Докладніше: ${esc(STX_LBL[st])}"><i class="stx-dot"></i><span class="stx-cl">${STX_LBL[st]}</span>${when ? `<small>${when}</small>` : ''}<em>›</em></button>`;
+}
+function stxSw(k, f, on, label) { return `<label class="sw stx-sw"><input type="checkbox" data-stx="${f}" data-k="${esc(k)}" ${on ? 'checked' : ''} aria-label="${esc(label)}"></label>`; }
+function stxSiteState(s) {
+  const ks = (s.search ? ['site:' + s.id + ':search'] : []).concat(s.news ? ['site:' + s.id + ':news'] : []);
+  if (!ks.length) return 'unk';
+  const sts = ks.map(k => (stxGet(k) || {}).state || 'unk');
+  return sts.includes('err') ? 'err' : sts.includes('warn') ? 'warn' : sts.every(x => x === 'ok') ? 'ok' : sts.includes('ok') ? 'ok' : 'unk';
+}
+function stxIcoBtn(act, k, icon, label, extra) { return `<button class="stx-ib sm${extra || ''}" data-act="${act}" data-k="${esc(k)}" aria-label="${esc(label)}" title="${esc(label)}">${ico(icon)}</button>`; }
+function stxSiteCard(s) {
+  const d = S.stx.data, mark = esc((s.icon && s.icon.text) || SITE_MARK[s.id] || s.name[0]);
+  const kind = s.kind === 'default' && s.modified ? 'modified' : s.kind;
+  const pls = s.players.filter(pk => d.players[pk]);
+  const busy = ['search', 'news'].some(f => s[f] && S.stx.busy.has('site:' + s.id + ':' + f));
+  const custom = s.kind === 'custom';
+  const open = S.stx.open.has(s.id), sst = stxSiteState(s);
+  const row = (k, f, label, hint) => `<div class="stx-row"><div class="stx-rt"><b>${label}</b><span>${hint}</span></div>${stxSw(s.id, f, s[f].on, label + ': ' + s.name)}${stxChip(k)}</div>`;
+  const off = ['search', 'news'].filter(f => s[f] && !s[f].on).length;
+  return `<section class="stx-card stx-${sst}${open ? ' open' : ''}" data-id="${s.id}">
+    <header class="stx-hd"><button class="stx-hdb" data-act="stxtog" data-id="${s.id}" aria-expanded="${open}" aria-label="${esc(s.name)}: ${open ? 'згорнути' : 'розгорнути'}"><span class="site ${s.id} stx-mk">${mark}</span>
+      <span class="stx-ht"><b>${esc(s.name)}</b><span class="stx-sub"><span class="stx-kind ${kind}">${STX_KIND[kind]}</span><span class="stx-mini ${sst}"><i class="stx-dot"></i>${STX_LBL[busy ? 'run' : sst]}</span>${off ? `<span class="stx-off">вимкнено: ${off}</span>` : ''}</span></span>
+      <span class="stx-cv">${ico('chev')}</span></button>
+      <button class="stx-ib${busy ? ' busy' : ''}" data-act="stxchk" data-k="site:${s.id}" aria-label="Перевірити ${esc(s.name)}" title="Перевірити сайт і його плеєри">${ico('refresh')}</button></header>
+    <div class="stx-fold"><div><div class="stx-body">
+      ${custom && !(s.hosts || []).length ? `<div class="stx-row"><div class="stx-rt"><b>Адреси не задано</b><span>У коді, у блоці SITE, допишіть hosts: ['example.com'] — тоді програма впізнає посилання цього сайту</span></div></div>` : ''}
+      ${custom && s.scope === 'link' ? `<div class="stx-row"><div class="stx-rt"><b>Лише за посиланням</b><span>Не показується в пошуку й новинках. Працює, коли додати аніме з адреси: ${esc((s.hosts || []).join(', '))}</span></div></div>` : `
+      ${s.search ? row('site:' + s.id + ':search', 'search', 'Пошук', 'Показувати сайт у результатах пошуку') : `<div class="stx-row dis"><div class="stx-rt"><b>Пошук</b><span>${custom ? 'У коді немає функції search(q)' : 'Недоступно'}</span></div></div>`}
+      ${s.news ? row('site:' + s.id + ':news', 'news', 'Новинки', 'Каталог онгоїнгів на вкладці «Новинки»') : `<div class="stx-row dis"><div class="stx-rt"><b>Новинки</b><span>${custom ? 'У коді немає функції browse(page)' : 'Сайт не має каталогу'}</span></div></div>`}`}
+      <div class="stx-row"><div class="stx-rt"><b>Регулярна перевірка</b><span>Перевіряти цей сайт за розкладом і повідомляти про збої</span></div>${stxSw(s.id, 'auto', s.auto, 'Регулярна перевірка: ' + s.name)}</div>
+      <div class="stx-row"><div class="stx-rt"><b>Код сайту</b><span>${s.stale ? 'Типовий код оновився — вашу стару правку відкладено, діє нова версія' : s.modified ? 'Є ваші зміни відносно типового коду' : custom ? 'Код і опис сайту (SITE)' : 'Типовий код підключення — завжди актуальний'}</span></div>
+        ${s.modified ? `<button class="btn sm" data-act="stxrstall" data-k="site:${s.id}">${ico('refresh')} Скинути</button>` : ''}
+        <button class="btn sm" data-act="stxcode" data-k="site:${s.id}">${ico('code')} Код</button></div>
+      <div class="stx-row"><div class="stx-rt"><b>${custom ? 'Керування сайтом' : 'Видалення'}</b><span>${custom ? 'Назва, адреси, значок і режим задаються в коді (блок SITE) — кнопка «Код» вище' : 'Сайт зникне зі списків; повернути його можна кнопкою «Повернути типовий»'}</span></div>
+        <button class="btn sm dng" data-act="stxdel" data-id="${s.id}">${ico('trash')} Видалити</button></div>
+      <div class="stx-pt">Плеєри на сайті</div>
+      ${pls.length ? pls.map(pk => { const p = d.players[pk]; return `<div class="stx-row stx-pl"><div class="stx-rt"><b>${esc(p.name)}${p.modified ? ' <em class="stx-mod">змінений</em>' : ''}${p.stale ? ' <em class="stx-mod">оновлено</em>' : ''}</b><span>${p.sample ? 'Є зразок для перевірки' : 'Ще не відкривали серію з ним'}</span></div>${stxIcoBtn('stxcode', 'player:' + pk, 'code', 'Код плеєра')}${stxSw('player:' + pk, 'auto', p.auto, 'Регулярна перевірка: ' + p.name)}${stxChip('player:' + pk)}</div>`; }).join('') : '<div class="stx-row dis"><div class="stx-rt"><span>Плеєрів поки не виявлено — вони з\'являться після відкриття серії</span></div></div>'}
+    </div></div></div></section>`;
+}
+function stxSheetHTML() {
+  const k = S.stx.sheet; if (!k) return '';
+  const o = stxGet(k) || {state: 'unk'}, st = S.stx.busy.has(k) ? 'run' : o.state || 'unk';
+  const fmt = t => t ? new Date(t * 1000).toLocaleString('uk-UA') : '—';
+  const p = k.split(':'), pd = p[0] === 'player' && S.stx.data.players[p[1]];
+  const err = (o.detail || o.msg || '').trim();
+  return `<div class="stx-ov" data-act="stxclose"><div class="stx-sh" role="dialog" aria-modal="true" aria-label="${esc(stxTitle(k))}" data-stop="1"><div class="grab"></div>
+    <div class="stx-sh-hd"><div><b>${esc(stxTitle(k))}</b>${pd ? `<span>${esc(pd.desc)}</span>` : ''}</div><button class="stx-ib stx-x" data-act="stxclose" aria-label="Закрити">${ico('close')}</button></div>
+    <div class="stx-sh-st ${st}"><i class="stx-dot"></i><b>${STX_LBL[st]}</b></div>
+    ${o.msg ? `<p class="stx-msg">${esc(o.msg)}</p>` : ''}
+    <dl class="stx-dl"><dt>Остання перевірка</dt><dd>${fmt(o.t)}${o.src === 'use' ? ' · під час перегляду' : o.src === 'check' ? ' · перевірка' : ''}</dd>
+      <dt>Тривалість</dt><dd>${o.ms ? o.ms + ' мс' : '—'}</dd>
+      <dt>Востаннє працював</dt><dd>${fmt(o.t_ok)}</dd>
+      <dt>Успіхів / помилок</dt><dd>${o.n_ok || 0} / ${o.n_err || 0}</dd></dl>
+    ${err && st !== 'ok' ? `<div class="stx-eh"><b>Деталі помилки</b><button class="btn sm" data-act="stxcopy" data-k="${esc(k)}">${ico('copy')} Копіювати</button></div><pre class="stx-pre" tabindex="0">${esc(err)}</pre>` : ''}
+    <div class="stx-act"><button class="btn" data-act="stxchk" data-k="${esc(k)}">${ico('refresh')} Перевірити знову</button></div>
+  </div></div>`;
+}
+function stxHTML() {
+  const T = S.stx, d = T.data;
+  const head = `<div class="bar"><button class="back" data-act="stback">‹ Налаштування</button><h1>Сайти</h1></div>`;
+  if (!d) return head + `<div class="stx-wrap"><div class="stx-load">${T.err ? esc(T.err) : 'Завантажуємо…'}</div></div>`;
+  const anyBusy = T.busy.size > 0;
+  return head + `<div class="stx-wrap">
+    <div class="stx-top">
+      <div class="stx-sum"><b>Стан сайтів і плеєрів</b><span>Перевіряється, коли ви відкриваєте цю сторінку, і за розкладом — для вибраних. У фоні нічого не опитується.</span></div>
+      <button class="btn stx-all${anyBusy ? ' busy' : ''}" data-act="stxchk" data-k="all">${ico('refresh')} Перевірити все</button>
+    </div>
+    <div class="stx-top stx-tools"><button class="btn" data-act="stxadd">${ico('plus')} Додати свій сайт</button><button class="btn" data-act="stxrestore">${ico('refresh')} Повернути типовий${d.deleted && d.deleted.length ? ` <span class="stx-bdg">${d.deleted.length}</span>` : ''}</button></div>
+    <div class="stx-sched">
+      <div class="stx-row"><div class="stx-rt"><b>Як часто перевіряти</b><span>Лише ті сайти й плеєри, біля яких увімкнено «Регулярна перевірка»</span></div>
+        <div class="stsel"><select id="stxhrs" aria-label="Інтервал перевірки">${[1, 3, 6, 12, 24, 72].map(h => `<option value="${h}"${h === d.chk.hours ? ' selected' : ''}>${h < 24 ? 'Кожні ' + h + ' год' : 'Кожні ' + (h / 24) + ' д'}</option>`).join('')}</select></div></div>
+      <div class="stx-row"><div class="stx-rt"><b>Сповіщати про збій</b><span>Повідомлення, коли щось, що ви стежите, перестало працювати</span></div>${stxSw('', 'notify', d.chk.notify, 'Сповіщати про збій')}</div>
+    </div>
+    <div class="stx-grid">${d.sites.map(stxSiteCard).join('')}</div>
+    <p class="stx-note">Стан плеєра спільний для всіх сайтів, де він є. Плеєр перевіряється на останньому вдалому прикладі з вашого перегляду, тому без відкритих серій статус буде «Не перевірено».</p>
+  </div>${stxSheetHTML()}${stxEdHTML()}${stxDlgHTML()}`;
+}
+async function stxLoad() {
+  const T = S.stx; if (T.loading) return; T.loading = true;
+  try { T.data = await api('/api/sites', {}); T.err = ''; } catch (e) { T.err = 'Не вдалося завантажити: ' + (e.message || e); }
+  T.loading = false; stxPaint();
+}
+function stxPaint(force) {
+  if (S.stx.dlg && S.stx.dlg.mode !== 'restore' && !force) return;
+  if (route().name !== 'sites') { const s = $('.stx-nav .tx span'); if (s) s.textContent = stxNavSub(); return; }
+  const y = window.scrollY, root = $('#root'); if (!root) return;
+  const ae = document.activeElement, pre = ae && ae.closest && ae.closest('.stx-pre');
+  if (pre) return;  // не перемальовуємо, поки виділяють текст помилки
+  const keep = stxEdKeep(), cw = $('.stx-cw'), cy = cw ? cw.scrollTop : 0, ed = $('.stx-ed'), ey = ed ? ed.scrollTop : 0;
+  render(); window.scrollTo(0, y);
+  stxEdRestore(keep); const cw2 = $('.stx-cw'); if (cw2 && !keep) cw2.scrollTop = cy; const ed2 = $('.stx-ed'); if (ed2) ed2.scrollTop = ey;
+}
+async function stxEnter() {
+  const T = S.stx; if (T.in) return; T.in = true;
+  if (!T.data) await stxLoad(); else stxLoad();
+  if (T.data && Date.now() - T.last > 5 * 60000) { T.last = Date.now(); stxRun('all'); }
+}
+function stxKeys(k) {
+  const d = S.stx.data; if (!d) return [];
+  const all = stxAll(d).map(x => x.k);
+  if (k === 'all') return all;
+  if (k.startsWith('site:') && k.split(':').length === 2) {
+    const s = d.sites.find(x => x.id === k.split(':')[1]); if (!s) return [];
+    return all.filter(x => x.startsWith(k + ':')).concat(s.players.filter(pk => d.players[pk]).map(pk => 'player:' + pk));
+  }
+  return [k];
+}
+async function stxRun(k) {
+  const T = S.stx, ks = stxKeys(k).filter(x => !T.busy.has(x)); if (!ks.length) return;
+  ks.forEach(x => T.busy.add(x)); stxPaint();
+  let i = 0;
+  const w = async () => {
+    while (i < ks.length) {
+      const key = ks[i++];
+      try { const j = await api('/api/sites_check', {key}); if (j && j.sites) T.data = j; } catch (e) {}
+      T.busy.delete(key); stxPaint();
+    }
+  };
+  await Promise.all([w(), w(), w()]);
+}
+async function stxSched(p) {
+  const T = S.stx; if (!T.data) return;
+  T.data.chk = {...T.data.chk, ...p}; S.set.site_chk = {...T.data.chk};
+  api('/api/settings', {site_chk: S.set.site_chk}).catch(e => toast(e.message, true));
+}
+async function sitesRefresh() {  // після змін у наборі сайтів оновлюємо списки пошуку/новинок/пріоритету
+  try { const j = await api('/api/settings'); if (S.set) Object.assign(S.set, j); sitesSync(); } catch (e) {}
+}
+function stxToggle(el) {
+  const k = el.dataset.k, f = el.dataset.stx, v = el.checked, d = S.stx.data;
+  if (f === 'notify') { stxSched({notify: v}); return; }
+  const cfg = {...(S.set.site_cfg || {})}; cfg[k] = {...(cfg[k] || {}), [f]: v}; S.set.site_cfg = cfg;
+  api('/api/settings', {site_cfg: cfg}).catch(e => toast(e.message, true));
+  if (d) {
+    if (k.startsWith('player:')) { if (d.players[k.slice(7)]) d.players[k.slice(7)].auto = v; }
+    else { const s = d.sites.find(x => x.id === k); if (s) { if (f === 'auto') s.auto = v; else if (s[f]) s[f].on = v; } }
+  }
+  if (f === 'search' || f === 'news') { S.nw.want = 0; if (f === 'news' && S.nw.site === k) S.nw.site = 'mix'; }
+  const sg = $('#sitegrp'); void sg;
+}
+document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && S.stx && (S.stx.sheet || S.stx.ed)) { if (S.stx.ed) A.stxedx(); else { S.stx.sheet = null; stxPaint(); } } });
+
+/* ── діалоги: додати/змінити власний сайт, повернути типовий ── */
+function stxDlgHTML() {
+  const D = S.stx.dlg; if (!D) return '';
+  if (D.mode === 'restore') {
+    const g = (S.stx.data && S.stx.data.deleted) || [];
+    return `<div class="stx-ov" data-act="stxdlgx"><div class="stx-sh stx-pk" role="dialog" aria-modal="true" aria-label="Повернути типовий сайт" data-stop="1"><div class="grab"></div>
+      <div class="stx-sh-hd"><div><b>Повернути типовий сайт</b><span>${g.length ? 'Натисніть на сайт, щоб повернути його' : 'Видалених типових сайтів немає'}</span></div><button class="stx-ib stx-x" data-act="stxdlgx" aria-label="Закрити">${ico('close')}</button></div>
+      ${g.length ? `<div class="stx-pkg">${g.map(x => `<button class="stx-pkt" data-act="stxrest1" data-id="${esc(x.id)}" aria-label="Повернути ${esc(x.name)}"><span class="site ${esc(x.id)} stx-pkm">${esc(SITE_MARK[x.id] || x.name[0])}</span><span class="stx-pkx"><b>${esc(x.name)}</b><small>${esc(x.what || 'Типовий сайт')}</small></span><span class="stx-pkp">${ico('plus')} Повернути</span></button>`).join('')}</div>`
+        : `<div class="stx-pke"><span class="stx-pkok">${ico('check')}</span><b>Усі типові сайти на місці</b><small>Коли видалите типовий сайт, він з'явиться тут</small></div>`}</div></div>`;
+  }
+  return `<div class="stx-ov" data-act="stxdlgx"><div class="stx-sh" role="dialog" aria-modal="true" aria-label="Додати свій сайт" data-stop="1"><div class="grab"></div>
+    <div class="stx-sh-hd"><div><b>Додати свій сайт</b><span>Вкажіть лише назву — адреси, значок і режим задаються в коді сайту</span></div><button class="stx-ib stx-x" data-act="stxdlgx" aria-label="Закрити">${ico('close')}</button></div>
+    <label class="stx-fl"><span>Назва</span><input id="stxdn" class="stx-in" maxlength="40" autocomplete="off" placeholder="Наприклад, MyAnime" value="${esc(D.name || '')}"></label>
+    <p class="stx-msg">Після створення відкриється код із шаблоном: у блоці <code>SITE</code> можна змінити назву, адреси, значок і режим, а нижче дописати <code>episodes()</code>.</p>
+    ${D.err ? `<div class="stx-eerr" role="alert">${esc(D.err)}</div>` : ''}
+    <div class="stx-act"><button class="btn pri" data-act="stxdlgok">${ico('check')} Створити</button><button class="btn" data-act="stxdlgx">Скасувати</button></div>
+  </div></div>`;
+}
+/* ── редактор коду сайтів і плеєрів ── */
+function stxEdKeys(key) { return key.startsWith('site:') ? [key + ':search', key + ':news'] : [key]; }
+function stxEdTitle(key) {
+  const d = S.stx.data, p = key.split(':');
+  if (p[0] === 'player') return d && d.players[p[1]] ? d.players[p[1]].name : p[1];
+  const s = d && d.sites.find(x => x.id === p[1]); return s ? s.name : p[1];
+}
+function stxEdUnits(key) {
+  const d = S.stx.data, p = key.split(':');
+  if (!d) return [];
+  if (p[0] === 'player') return (d.players[p[1]] || {}).units || [];
+  return ((d.sites.find(x => x.id === p[1]) || {}).units) || [];
+}
+function stxEdHTML() {
+  const E = S.stx.ed; if (!E) return '';
+  const units = stxEdUnits(E.key), cur = units.find(u => u.fn === E.fn) || {};
+  const dirty = E.edit && stxEdVal() !== E.src;
+  const errs = stxEdKeys(E.key).map(k => ({k, o: stxGet(k)})).filter(x => x.o && (x.o.state === 'err' || x.o.state === 'warn') && (x.o.detail || x.o.msg));
+  const lines = (E.src || '').replace(/\n$/, '').split('\n');
+  const body = E.loading ? '<div class="stx-load">Завантажуємо код…</div>' : E.edit
+    ? `<textarea id="stxta" class="stx-ta" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" wrap="off" aria-label="Код функції ${esc(E.fn)}">${esc(E.draft != null ? E.draft : E.src)}</textarea>`
+    : `<pre class="stx-code" tabindex="0" aria-label="Код функції ${esc(E.fn)}">${lines.map((l, i) => `<span class="stx-l${/^\s*#/.test(l) ? ' stx-cm' : ''}"><i>${i + 1}</i>${esc(l) || ' '}</span>`).join('')}</pre>`;
+  const errHtml = errs.length ? `<details class="stx-erp"${E.errOpen ? ' open' : ''} data-ek="1"><summary>Остання помилка${errs.length > 1 ? ' (' + errs.length + ')' : ''}</summary>${errs.map(x => {
+    const rel = (x.o.detail || '').includes(E.fn) || (x.o.detail || '').includes('override:' + E.fn);
+    return `<div class="stx-eri"><div class="stx-eh"><b>${esc(stxTitle(x.k))}${rel ? ' <em class="stx-mod">стосується цієї функції</em>' : ''}</b><button class="btn sm" data-act="stxcopy" data-k="${esc(x.k)}">${ico('copy')} Копіювати</button></div><pre class="stx-pre">${esc((x.o.msg ? x.o.msg + '\n\n' : '') + (x.o.detail || ''))}</pre></div>`;
+  }).join('')}</details>` : '';
+  const ko = S.stx.data.sites.find(x => x.id === E.key.split(':')[1]) || S.stx.data.players[E.key.split(':')[1]] || {}, isCust = ko.kind === 'custom';
+  const kind = isCust ? 'custom' : ko.modified ? 'modified' : 'default';
+  return `<div class="stx-ov stx-edo" data-act="stxedx"><div class="stx-ed" role="dialog" aria-modal="true" aria-label="Код: ${esc(stxEdTitle(E.key))}" data-stop="1">
+    <div class="stx-sh-hd"><div><b>${esc(stxEdTitle(E.key))} · код</b><span><span class="stx-kind ${kind}">${STX_KIND[kind]}</span>${isCust ? '' : ` <code>${esc(E.fn)}</code>`}${E.edit ? ' · <b class="stx-ing">редагування</b>' : ''}</span></div><button class="stx-ib" data-act="stxedx" aria-label="Закрити">${ico('close')}</button></div>
+    <div class="stx-uc" role="tablist">${units.map(u => `<button class="stx-u${u.fn === E.fn ? ' on' : ''}${u.mod ? ' mod' : ''}" role="tab" aria-selected="${u.fn === E.fn}" data-act="stxunit" data-fn="${esc(u.fn)}">${esc(u.title)}${u.mod ? '<i></i>' : ''}</button>`).join('')}</div>
+    <div class="stx-tb">${E.edit
+      ? `<button class="btn pri" data-act="stxsave">${ico('check')} Зберегти</button><button class="btn" data-act="stxcancel">Скасувати</button>`
+      : `<button class="btn" data-act="stxedit" ${E.loading ? 'disabled' : ''}>${ico('edit')} Редагувати</button>`}
+      <button class="btn" data-act="stxcopycode" ${E.loading ? 'disabled' : ''}>${ico('copy')} Копіювати код</button>
+      ${cur.mod || isCust ? `<button class="btn dng" data-act="stxreset">${ico('refresh')} ${isCust ? 'Повернути шаблон' : 'Скинути до типового'}</button>` : ''}</div>
+    ${E.stale ? `<div class="stx-stale" role="status"><b>Типовий код оновився разом із програмою</b><span>Нова версія вже діє. Ваша стара правка відкладена, щоб не затіняти виправлення. Показано нову типову версію.</span><div class="stx-act"><button class="btn sm" data-act="stxkeep">${ico('refresh')} Повернути мою правку</button><button class="btn sm dng" data-act="stxdrop">${ico('trash')} Відкинути мою</button></div></div>` : ''}
+    ${E.err ? `<div class="stx-eerr" role="alert">${esc(E.err)}</div>` : ''}
+    ${dirty ? '<div class="stx-dirty">Є незбережені зміни</div>' : ''}
+    <div class="stx-cw">${body}</div>
+    ${errHtml}
+  </div></div>`;
+}
+function stxEdVal() { const t = $('#stxta'); return t ? t.value : (S.stx.ed && S.stx.ed.draft != null ? S.stx.ed.draft : ''); }
+function stxEdKeep() {  // зберегти вміст поля перед перемальовкою сторінки
+  const E = S.stx.ed, t = $('#stxta'); if (!E || !t) return null;
+  E.draft = t.value; return {s: t.selectionStart, e: t.selectionEnd, y: t.scrollTop, x: t.scrollLeft, f: document.activeElement === t};
+}
+function stxEdRestore(k) {
+  const t = $('#stxta'); if (!t || !k) return;
+  t.scrollTop = k.y; t.scrollLeft = k.x;
+  if (k.f) { try { t.focus({preventScroll: true}); t.setSelectionRange(k.s, k.e); } catch (e) {} }
+}
+async function stxEdLoad(fn) {
+  const E = S.stx.ed; E.fn = fn; E.loading = true; E.edit = false; E.draft = null; E.err = ''; stxPaint();
+  try { const r = await api('/api/site_code', {op: 'get', fn}); if (S.stx.ed !== E || E.fn !== fn) return; E.src = r.src; E.stale = !!r.stale; E.loading = false; }
+  catch (e) { E.loading = false; E.src = ''; E.err = 'Не вдалося завантажити код: ' + (e.message || e); }
+  stxPaint();
+}
+function stxEdDirty() { const E = S.stx.ed; return !!(E && E.edit && stxEdVal() !== E.src); }
+function stxEdGoLine(msg) {
+  const m = /рядок (\d+)/.exec(msg || ''), t = $('#stxta'); if (!m || !t) return;
+  const n = Number(m[1]), ls = t.value.split('\n'); let pos = 0; for (let i = 0; i < n - 1 && i < ls.length; i++) pos += ls[i].length + 1;
+  t.focus(); t.setSelectionRange(pos, pos + (ls[n - 1] || '').length);
+  const lh = parseFloat(getComputedStyle(t).lineHeight) || 18; t.scrollTop = Math.max(0, (n - 4) * lh);
+}
+document.addEventListener('keydown', ev => {
+  const t = ev.target; if (!t || t.id !== 'stxta') return;
+  if (ev.key === 'Tab') {  // Tab у полі коду — відступ, а не перехід фокуса
+    ev.preventDefault();
+    const a = t.selectionStart, b = t.selectionEnd;
+    if (ev.shiftKey) { const ls = t.value.lastIndexOf('\n', a - 1) + 1; if (t.value.startsWith('  ', ls)) { t.value = t.value.slice(0, ls) + t.value.slice(ls + 2); t.setSelectionRange(Math.max(ls, a - 2), Math.max(ls, b - 2)); } }
+    else { t.value = t.value.slice(0, a) + '  ' + t.value.slice(b); t.setSelectionRange(a + 2, a + 2); }
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); A.stxsave(); }
+});
+
+
 /* ---------- Пам'ять ---------- */
 const ST_COL = {anime: '#8b7bff', partial: '#ffb454', img: '#5ee0c1', thumbs: '#4cc9f0', posters: '#ff7eb6', logs: '#ff6b6b', data: '#9aa3c7', orphans: '#c7a6ff', backups: '#7cc4ff', app: '#6ee7a0', work: '#ffd166'};
 const fmtS = b => b > 0 ? fmtSize(b) : '0';
@@ -15912,6 +17286,7 @@ function settingsHTML() {
   </div>
 
   <div class="stcap">Сайти</div>
+  <a class="set stx-nav" href="#/sites"><div class="tx"><b>Сайти та плеєри</b><span>${esc(stxNavSub())}</span></div>${ico('chevr')}</a>
   ${siteGroupHTML()}
   ${IOS_APP ? `<div class="set"><div class="tx"><b>Відкривати сайт аніме</b><span>Кнопка «Сайт»: у вбудованому вікні чи в Safari.</span></div>
     ${stSel('web_inapp', S.set.web_inapp !== false ? 'app' : 'safari', [['app', 'У програмі'], ['safari', 'У Safari']], 'Відкривати сайт аніме')}</div>` : ''}
@@ -16097,12 +17472,15 @@ function notifsHTML() {
       const e = x.eps || [];
       t = esc(x.title);
       d = (e.length === 1 ? 'Вийшла серія ' + e[0] : 'Вийшли серії ' + e.slice(0, 6).join(', ') + (e.length > 6 ? '…' : '')) + ' · ' + ago(x.ts);
+    } else if (x.type === 'site') {
+      t = esc(x.title || 'Сайт не працює');
+      d = (x.msg || 'Відкрийте «Сайти та плеєри», щоб дізнатись більше') + ' · ' + ago(x.ts);
     } else {
       t = 'Завантаження завершено' + (x.devid && S.sync && x.devid !== S.sync.id && x.dev ? ' на «' + x.dev + '»' : '');
       d = [x.count ? 'скачано ' + epsW(x.count) : '', x.bytes ? fmtSize(x.bytes) : '', x.secs ? 'за ' + fmtDur(x.secs) : '', x.err ? 'помилок: ' + x.err : ''].filter(Boolean).join(' · ') + ' · ' + ago(x.ts);
     }
-    return `<button class="ntf${x.read ? '' : ' un'}" data-act="nopen" data-id="${x.id}" data-kid="${esc(x.kid || '')}" data-ep="${esc((x.eps || [])[0] ?? '')}">
-      <i class="nic">${ico(x.type === 'new' ? 'spark' : 'download')}</i><div class="ntx"><b>${t}</b><span>${esc(d)}</span></div>${x.read ? '' : '<i class="ndot"></i>'}</button>`;
+    return `<button class="ntf${x.read ? '' : ' un'}" data-act="nopen" data-id="${x.id}" ${x.type === 'site' ? 'data-site="1"' : ''} data-kid="${esc(x.kid || '')}" data-ep="${esc((x.eps || [])[0] ?? '')}">
+      <i class="nic">${ico(x.type === 'new' ? 'spark' : x.type === 'site' ? 'alert' : 'download')}</i><div class="ntx"><b>${t}</b><span>${esc(d)}</span></div>${x.read ? '' : '<i class="ndot"></i>'}</button>`;
   };
   return `<div class="nh"><h3>Повідомлення</h3><button class="btn sm" data-act="nreadall" ${n.unread ? '' : 'disabled'}>${ico('check')} Прочитати все</button></div>
     ${items.some(x => x.read) ? `<div style="padding:0 0 8px"><button class="btn sm" data-act="nclear" style="width:100%">${ico('trash')} Очистити прочитані (${items.filter(x => x.read).length})</button></div>` : ''}
@@ -17719,6 +19097,98 @@ const A = {
   async lastrep() { try { const j = await api('/api/lastreport'); openSheet('report', {text: j.text, pillow: j.pillow}); } catch (e) { toast(e.message, true); } },
   stgo() { const e = document.getElementById('stanime'); if (e) { const y = e.getBoundingClientRect().top + window.scrollY - 12; window.scrollTo({top: y, behavior: 'smooth'}); e.classList.remove('flash'); void e.offsetWidth; e.classList.add('flash'); } },
   stback() { location.hash = '#/settings'; },
+  stxinfo(el) { S.stx.sheet = el.dataset.k; stxPaint(); },
+  stxclose(el, ev) { if (ev && ev.target && ev.target.closest && ev.target.closest('[data-stop]') && !ev.target.closest('button[data-act="stxclose"]')) return; S.stx.sheet = null; stxPaint(); },
+  stxchk(el) { stxRun(el.dataset.k); },
+  stxadd() { S.stx.dlg = {mode: 'add', scope: 'all'}; stxPaint(true); setTimeout(() => { const i = $('#stxdn'); if (i) i.focus(); }, 40); },
+  stxrestore() { S.stx.dlg = {mode: 'restore'}; stxPaint(true); },
+  stxdlgx(el, ev) {
+    if (ev && ev.target && ev.target.closest && ev.target.closest('[data-stop]') && !ev.target.closest('button[data-act="stxdlgx"]')) return;
+    S.stx.dlg = null; stxPaint(true);
+  },
+  async stxdlgok() {
+    const D = S.stx.dlg; if (!D) return;
+    const body = {op: 'create', name: ($('#stxdn') || {}).value || ''};
+    D.name = body.name;
+    try {
+      const r = await api('/api/site_manage', body);
+      S.stx.data = r.view; S.stx.dlg = null; sitesRefresh();
+      S.stx.open.add(r.id); stxPaint(true); A.stxcode({dataset: {k: 'site:' + r.id}}); toast('Сайт створено — задайте решту в коді', false);
+    } catch (e) { D.err = e.message || String(e); stxPaint(true); }
+  },
+  async stxdel(el) {
+    const id = el.dataset.id, s = S.stx.data.sites.find(x => x.id === id); if (!s) return;
+    const msg = s.kind === 'custom' ? 'Видалити власний сайт «' + s.name + '» разом з його кодом? Це незворотно.' : 'Видалити типовий сайт «' + s.name + '»? Його можна буде повернути кнопкою «Повернути типовий». Аніме з цього сайту в бібліотеці лишаться.';
+    if (!confirm(msg)) return;
+    try { const r = await api('/api/site_manage', {op: 'delete', id}); S.stx.data = r.view; sitesRefresh(); toast('Видалено', false); stxPaint(true); }
+    catch (e) { toast(e.message || String(e), true); }
+  },
+  async stxrest1(el) {
+    try { const r = await api('/api/site_manage', {op: 'restore', id: el.dataset.id}); S.stx.data = r.view; sitesRefresh(); if (!r.view.deleted.length) S.stx.dlg = null; stxPaint(true); toast('Сайт повернуто', false, 'check'); }
+    catch (e) { toast(e.message || String(e), true); }
+  },
+  stxtog(el) {
+    const id = el.dataset.id, T = S.stx, c = el.closest('.stx-card'); if (!c) return;
+    const o = !T.open.has(id); o ? T.open.add(id) : T.open.delete(id);
+    c.classList.toggle('open', o); el.setAttribute('aria-expanded', o);
+    try { localStorage.setItem('stxopen', JSON.stringify([...T.open])); } catch (e) {}
+  },
+  stxcode(el) {
+    const key = el.dataset.k, u = stxEdUnits(key); if (!u.length) return;
+    S.stx.ed = {key, fn: u[0].fn, src: '', edit: false, draft: null, loading: true, err: ''};
+    stxEdLoad(u[0].fn);
+  },
+  stxedx(el, ev) {
+    if (ev && ev.target && ev.target.closest && ev.target.closest('[data-stop]') && !ev.target.closest('button[data-act="stxedx"]')) return;
+    if (stxEdDirty() && !confirm('Є незбережені зміни. Закрити без збереження?')) return;
+    S.stx.ed = null; stxPaint();
+  },
+  stxunit(el) {
+    const E = S.stx.ed; if (!E || el.dataset.fn === E.fn) return;
+    if (stxEdDirty() && !confirm('Є незбережені зміни. Перейти без збереження?')) return;
+    stxEdLoad(el.dataset.fn);
+  },
+  stxedit() { const E = S.stx.ed; if (!E || E.loading) return; E.edit = true; E.draft = E.src; E.err = ''; stxPaint(); setTimeout(() => { const t = $('#stxta'); if (t) t.focus({preventScroll: true}); }, 30); },
+  stxcancel() { const E = S.stx.ed; if (!E) return; if (stxEdDirty() && !confirm('Відкинути зміни?')) return; E.edit = false; E.draft = null; E.err = ''; stxPaint(); },
+  async stxsave() {
+    const E = S.stx.ed; if (!E || !E.edit) return;
+    const val = stxEdVal(), fn = E.fn;
+    try {
+      const r = await api('/api/site_code', {op: 'save', fn, src: val});
+      if (S.stx.ed !== E) return;
+      S.stx.data = r.view; E.src = val.endsWith('\n') ? val : val + '\n'; E.edit = false; E.draft = null; E.err = ''; sitesRefresh();
+      toast(r.modified ? 'Збережено — код змінено. Перевіряю…' : 'Збережено (збігається з типовим)', false);
+      stxPaint();
+      stxRun(E.key.startsWith('site:') ? E.key : E.key);
+    } catch (e) { E.err = e.message || String(e); E.draft = val; stxPaint(); setTimeout(() => stxEdGoLine(E.err), 40); }
+  },
+  async stxkeep() {
+    const E = S.stx.ed; if (!E || !confirm('Повернути вашу стару правку поверх нової типової версії? Виправлення в новій версії цієї функції перестануть діяти.')) return;
+    try { const r = await api('/api/site_code', {op: 'keepmine', fn: E.fn}); S.stx.data = r.view; E.src = r.src; E.stale = false; toast('Вашу правку повернуто', false); stxPaint(); }
+    catch (e) { E.err = e.message || String(e); stxPaint(); }
+  },
+  async stxdrop() {
+    const E = S.stx.ed; if (!E) return;
+    try { const r = await api('/api/site_code', {op: 'dropmine', fn: E.fn}); S.stx.data = r.view; E.src = r.src; E.stale = false; toast('Стару правку відкинуто', false); stxPaint(); }
+    catch (e) { E.err = e.message || String(e); stxPaint(); }
+  },
+  async stxreset() {
+    const E = S.stx.ed; if (!E || !confirm('Повернути цю функцію до типового коду? Ваші зміни буде втрачено.')) return;
+    try { const r = await api('/api/site_code', {op: 'reset', fn: E.fn}); S.stx.data = r.view; E.src = r.src; E.edit = false; E.draft = null; E.err = ''; toast('Скинуто до типового', false); sitesRefresh(); stxPaint(); }
+    catch (e) { E.err = e.message || String(e); stxPaint(); }
+  },
+  async stxrstall(el) {
+    const key = el.dataset.k, mods = stxEdUnits(key).filter(u => u.mod);
+    if (!mods.length || !confirm('Скинути всі ваші зміни коду для «' + stxEdTitle(key) + '» (' + mods.length + ')?')) return;
+    try { for (const u of mods) { const r = await api('/api/site_code', {op: 'reset', fn: u.fn}); S.stx.data = r.view; } toast('Скинуто до типового', false); stxPaint(); }
+    catch (e) { toast(e.message || String(e), true); }
+  },
+  async stxcopycode() { const E = S.stx.ed; if (!E) return; toast((await copyText(E.edit ? stxEdVal() : E.src)) ? 'Код скопійовано' : 'Не вдалося скопіювати', false); },
+  async stxcopy(el) {
+    const k = el.dataset.k, o = stxGet(k) || {};
+    const txt = stxTitle(k) + '\n' + (o.msg || '') + '\n\n' + (o.detail || '');
+    toast((await copyText(txt)) ? 'Скопійовано' : 'Не вдалося скопіювати', false);
+  },
   async stclear(el) {
     const w = el.dataset.w;
     if (!(await askConfirm(el.dataset.t || 'Очистити?', el.dataset.d || '', 'Видалити', true))) return;
@@ -17826,7 +19296,7 @@ const A = {
   async nopen(el) {
     const id = el.dataset.id, kid = el.dataset.kid, ep = el.dataset.ep;
     try { S.notifs = await api('/api/notifs_read', {id}); } catch (e) {}
-    if (!kid) { renderSheet(); return; }
+    if (!kid) { if (el.dataset.site) { closeSheet(); location.hash = '#/sites'; return; } renderSheet(); return; }
     closeSheet();
     if (!item(kid)) { try { await loadLib(); } catch (e) {} }
     if (!item(kid)) { toast('Аніме вже немає в бібліотеці', true); return; }
@@ -18785,6 +20255,8 @@ document.addEventListener('change', ev => {
     const g = $('#isg'); if (g) { g.classList.toggle('open', v); S.isOpen = v; g.querySelectorAll('.row.sub').forEach(r => r.classList.toggle('dis', !v)); }
     return;
   }
+  if (ev.target.dataset && ev.target.dataset.stx) { stxToggle(ev.target); return; }
+  if (ev.target.id === 'stxhrs') { stxSched({hours: Number(ev.target.value)}); return; }
   if (ev.target.id === 'cernd') { const sh = S.sheet; if (sh && sh.rnd) { sh.rnd.on = ev.target.checked; renderSheet(); } return; }
   if (ev.target.id === 'pdsel') { A.pdes({dataset: {v: ev.target.value}}); return; }
   if (ev.target.id === 'vsel') { S.view.sort = ev.target.value; saveView(); render(); return; }
@@ -20075,7 +21547,7 @@ function devBody() {
       ['sy_player', 'Плеєр', y.sync_player, 'Автоперехід, автопропуск, гучність, обкладинка на екрані блокування'],
       ['sy_library', 'Бібліотека', y.sync_library, 'Недавній перегляд, автоматичне «Переглянуте»'],
       ['sy_auto', 'Автоперевірка', y.sync_auto, 'Перевірка нових серій'],
-      ['sy_sites', 'Сайти й озвучка', y.sync_sites, 'Порядок сайтів, улюблені озвучки'],
+      ['sy_sites', 'Сайти й озвучка', y.sync_sites, 'Сайти, їх перемикачі й перевірки, власні сайти та правки коду, порядок, улюблені озвучки'],
       ['sy_covers', 'Власні обкладинки', y.sync_covers, 'Свої картинки карток аніме разом із підгонкою'],
       ['sy_device', 'Системні', y.sync_device, 'Робота у фоні, острів, мобільний інтернет, жести, курсор. Передаються, щоб відновитись на іншому пристрої']]);
     if (S.set && S.set.dbg) h += dvxHTML('dbg', 'bug', 'Віддалений дебаг', 'Дозволяє іншим вашим пристроям бачити консоль цього й виконувати команди — навіть коли інтерфейс завис.', 'dbgsw', y.dbg_remote, []);
@@ -21354,6 +22826,46 @@ function diagSend(ev) {
   layer.addEventListener('touchend', end); layer.addEventListener('touchcancel', end);
 })();
 
+/* ---------- свайп вниз для шторок сторінки «Сайти» (такий самий жест, як у шторках повідомлень і завантажень) ---------- */
+(function () {
+  let sw = null;
+  const layer = document.getElementById('root') || document.body;
+  document.addEventListener('touchstart', e => {
+    const sh = e.target.closest && e.target.closest('.stx-sh');
+    const gr = sh && sh.querySelector('.grab');
+    if (!sh || e.touches.length !== 1 || !gr || getComputedStyle(gr).display === 'none') { sw = null; return; }  // на ПК/широких екранах — кнопка ×
+    if (e.target.closest('input,textarea,select')) { sw = null; return; }
+    sw = {y: e.touches[0].clientY, t: Date.now(), sh, drag: false, last: 0, grab: !!e.target.closest('.grab,.stx-sh-hd')};
+  }, {passive: true, capture: true});
+  document.addEventListener('touchmove', e => {
+    if (!sw) return;
+    const dy = e.touches[0].clientY - sw.y;
+    if (!sw.drag) {
+      if (dy > 8 && (sw.grab || sw.sh.scrollTop <= 0)) { sw.drag = true; sw.sh.style.transition = 'none'; sw.sh.style.animation = 'none'; }
+      else { if (Math.abs(dy) > 8) sw = null; return; }
+    }
+    e.preventDefault();
+    sw.last = Math.max(0, dy);
+    sw.sh.style.transform = `translateY(${sw.last}px)`;
+    sw.sh.parentNode.style.background = `rgba(0,0,0,${Math.max(0, .55 - sw.last / 700)})`;
+  }, {passive: false, capture: true});
+  const end = () => {
+    if (!sw || !sw.drag) { sw = null; return; }
+    const {sh, last, t} = sw; sw = null;
+    const ov = sh.parentNode, v = last / Math.max(1, Date.now() - t);
+    if (last > 110 || (v > 0.55 && last > 40)) {
+      sh.style.transition = 'transform .18s ease-in'; sh.style.transform = 'translateY(105%)';
+      ov.style.transition = 'background .18s'; ov.style.background = 'rgba(0,0,0,0)';
+      setTimeout(() => { const f = A[ov.dataset.act]; if (f) f({dataset: ov.dataset}); }, 170);
+    } else {
+      sh.style.transition = 'transform .28s cubic-bezier(.2,.9,.3,1.2)'; sh.style.transform = '';
+      ov.style.transition = 'background .2s'; ov.style.background = '';
+      setTimeout(() => { sh.style.transition = ''; }, 300);
+    }
+  };
+  document.addEventListener('touchend', end, true); document.addEventListener('touchcancel', end, true);
+})();
+
 /* ---------- меню вибору: власна шторка замість системного списку (у WKWebView він не відкривається) ---------- */
 (function () {
   if (document.documentElement.dataset.ios !== '1') return;
@@ -21430,6 +22942,9 @@ Object.assign(ICONS, {
   copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
   chevl: '<path d="m15 18-6-6 6-6"/>',
   win: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18"/>',
+  dfolder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  dext: '<path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>',
+  dchev: '<path d="m6 9 6 6 6-6"/>',
 });
 const DBG_FLT = {all: () => true, js: e => e.s === 'js', py: e => e.s === 'py', err: e => e.lv === 'err' || e.lv === 'warn'};
 const DBGX = {net: [], pend: new Map(), nid: 0, touch: [], tc: {}, live: false, lt: [], hbMax: 0, watch: new Map(), undos: {}, undoCode: {}, booted: false};
@@ -21543,7 +23058,7 @@ function dbgViewHTML() {
     <form class="dbgin" data-r="form" autocomplete="off"><span class="pr" data-r="pr">›</span><textarea data-r="in" rows="1" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="send" placeholder="Команда або JS-код…"></textarea><button type="button" class="dbgup" data-act="dbghist" aria-label="Попередня команда">↑</button><button type="submit" class="dbgsend" aria-label="Надіслати">${ico('send')}</button></form>`;
 }
 function dbgMakeView(root, kind) {
-  const v = {root, kind, rem: null, stick: true, hi: -1};
+  const v = {root, kind, rem: null, stick: true, hi: -1, grp: new Map()};
   root.querySelectorAll('[data-r]').forEach(e => { v[e.dataset.r] = e; });
   v.log.addEventListener('scroll', () => { v.stick = v.log.scrollHeight - v.log.scrollTop - v.log.clientHeight < 40; }, {passive: true});
   const fit = () => { v.in.style.height = 'auto'; v.in.style.height = Math.min(v.in.scrollHeight, 140) + 'px'; };
@@ -21575,25 +23090,74 @@ function dbgHist(v, d) {
   try { v.in.setSelectionRange(v.in.value.length, v.in.value.length); } catch (e) {}
 }
 function dbgList(v) { return v.rem ? DBG.rents : DBG.ents; }
-function dbgRow(e) {
-  const d = document.createElement('div'), t = new Date(e.t * 1000), p = x => String(x).padStart(2, '0');
-  d.className = 'dbr l' + e.lv + ' s' + e.s;
-  d.innerHTML = `<i class="tm">${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}</i><i class="sb">${e.s === 'js' ? 'JS' : 'PY'}</i><span class="tx"></span>`;
-  const tx = d.lastChild, txt = (e.lv === 'in' ? '› ' : '') + e.m, re = /https?:\/\/[^\s<>"')]+/g;
+const DBG_PATH_RE = /[A-Za-z]:\\[^\r\n"<>|?*]*[^\s"<>|?*.,;:)'\\]|\/(?:private\/)?var\/mobile\/[^\s"'<>)]+/;
+function dbgIsLocal(u) { try { const x = new URL(u); return (x.hostname === '127.0.0.1' || x.hostname === 'localhost') && String(x.port) === String(location.port); } catch (e) { return false; } }
+function dbgFill(tx, txt) {
+  const re = new RegExp(DBG_PATH_RE.source + '|https?:\\/\\/[^\\s<>"\')]+', 'g');
   let last = 0, m;
   while ((m = re.exec(txt))) {
     if (m.index > last) tx.appendChild(document.createTextNode(txt.slice(last, m.index)));
-    const a = document.createElement('a'); a.className = 'dbgurl'; a.href = m[0]; a.dataset.act = 'dbgurl'; a.dataset.u = m[0]; a.textContent = m[0]; tx.appendChild(a);
+    const a = document.createElement('a');
+    if (/^https?:/.test(m[0])) {
+      const loc = dbgIsLocal(m[0]);
+      a.className = 'dbgurl' + (loc ? ' loc' : ''); a.href = m[0]; a.dataset.act = 'dbgurl'; a.dataset.u = m[0]; if (loc) a.dataset.loc = '1';
+      const u = (() => { try { return new URL(m[0]); } catch (e) { return null; } })();
+      a.innerHTML = `<span class="ud">${ico(loc ? 'bug' : 'dext')}</span><span class="uh">${esc(u ? (loc ? 'програма' : u.hostname.replace(/^www\./, '')) : m[0])}</span><span class="up">${esc(u ? (u.pathname + u.search + u.hash).replace(/^\/$/, '') : '')}</span>`;
+      a.title = m[0];
+    } else {
+      a.className = 'dbgdir'; a.href = '#'; a.dataset.act = 'dbgdir'; a.dataset.p = m[0]; a.title = m[0];
+      a.innerHTML = `<span class="ud">${ico('dfolder')}</span><span class="uh">Відкрити папку</span><span class="up">${esc(m[0])}</span>`;
+    }
+    tx.appendChild(a);
     last = m.index + m[0].length;
   }
   if (last < txt.length) tx.appendChild(document.createTextNode(txt.slice(last)));
+}
+function dbgTime(t) { const d = new Date(t * 1000), p = x => String(x).padStart(2, '0'); return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); }
+function dbgRow(e) {
+  const d = document.createElement('div');
+  d.className = 'dbr l' + e.lv + ' s' + e.s;
+  d.innerHTML = `<i class="tm">${dbgTime(e.t)}</i><i class="sb">${e.s === 'js' ? 'JS' : 'PY'}</i><span class="tx"></span>`;
+  dbgFill(d.lastChild, (e.lv === 'in' ? '› ' : '') + e.m);
   return d;
+}
+function dbgGKey(e) {
+  if (e.lv === 'in' || e.lv === 'res' || e.lv === 'sys') return '';
+  return e.lv + '|' + e.s + '|' + ((e.lv === 'err' || e.lv === 'warn') ? e.m.replace(/\d+/g, '#') : e.m);
+}
+function dbgGrpFill(g) {
+  const el = g.el, n = g.list.length, last = g.list[n - 1];
+  el.querySelector('.tm').textContent = dbgTime(last.t);
+  const tx = el.querySelector('.tx'); tx.textContent = ''; dbgFill(tx, last.m);
+  let b = el.querySelector('.cnt');
+  if (n > 1 && !b) {
+    b = document.createElement('button'); b.type = 'button'; b.className = 'cnt'; b.dataset.act = 'dbggrp'; el.classList.add('dgrp');
+    b.setAttribute('aria-label', 'Показати всі повтори'); el.insertBefore(b, el.querySelector('.tx').nextSibling);
+  }
+  if (b) b.innerHTML = '<b>×' + n + '</b>' + ico('dchev');
+  let l = el.querySelector('.grl');
+  if (el.classList.contains('open')) {
+    if (!l) { l = document.createElement('div'); l.className = 'grl'; el.appendChild(l); }
+    l.textContent = '';
+    g.list.slice(-100).forEach(x => { const r = document.createElement('div'); r.className = 'gr'; const t = document.createElement('i'); t.textContent = dbgTime(x.t); const sp = document.createElement('span'); dbgFill(sp, x.m); r.append(t, sp); l.appendChild(r); });
+  } else if (l) l.remove();
+}
+function dbgAppend(v, e) {
+  const k = dbgGKey(e), g = k && v.grp.get(k);
+  if (g && g.el.parentNode === v.log) {
+    g.list.push(e); if (g.list.length > 300) g.list.shift();
+    dbgGrpFill(g); v.log.appendChild(g.el);  // найновіший повтор — внизу, де дивляться
+    return;
+  }
+  const el = dbgRow(e);
+  if (k) { const ng = {el, list: [e]}; el._g = ng; v.grp.set(k, ng); }
+  v.log.appendChild(el);
 }
 function dbgRepaint(v) {
   if (!v.log) return;
   const f = DBG_FLT[DBG.flt] || DBG_FLT.all, fr = document.createDocumentFragment();
-  dbgList(v).filter(f).slice(-400).forEach(e => fr.appendChild(dbgRow(e)));
-  v.log.innerHTML = ''; v.log.appendChild(fr);
+  v.log.innerHTML = ''; v.grp = new Map();
+  dbgList(v).filter(f).slice(-600).forEach(e => dbgAppend(v, e));
   v.root.querySelectorAll('.dbgflt [data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === DBG.flt));
   v.log.scrollTop = v.log.scrollHeight; v.stick = true;
 }
@@ -21601,7 +23165,7 @@ function dbgPaint(e, rem) {
   const f = DBG_FLT[DBG.flt] || DBG_FLT.all;
   DBG.views.forEach(v => {
     if (!v.log || !!v.rem !== !!rem || !f(e)) return;
-    v.log.appendChild(dbgRow(e));
+    dbgAppend(v, e);
     while (v.log.childNodes.length > 500) v.log.removeChild(v.log.firstChild);
     if (v.stick) v.log.scrollTop = v.log.scrollHeight;
   });
@@ -21791,7 +23355,23 @@ function dbgShow(mode, rem) {
   if (!IOS_APP && !matchMedia('(pointer:coarse)').matches) setTimeout(() => { try { v.in.focus(); } catch (e) {} }, 60);
 }
 Object.assign(A, {
-  dbgurl(el, ev) { if (ev && ev.preventDefault) ev.preventDefault(); openSite(el.dataset.u); },
+  async dbgurl(el, ev) {
+    if (ev && ev.preventDefault) ev.preventDefault();
+    if (!el.dataset.loc) { openSite(el.dataset.u); return; }
+    try { const r = await dbgRaw('/api/dbg/open', {kind: 'url', value: el.dataset.u}, 8000); if (r.err) toast(r.err, true); }
+    catch (e) { toast('Не відкрилось: ' + (e.message || e), true); }
+  },
+  async dbgdir(el, ev) {
+    if (ev && ev.preventDefault) ev.preventDefault();
+    try { const r = await dbgRaw('/api/dbg/open', {kind: 'dir', value: el.dataset.p}, 8000); if (r.err) toast(r.err, true); }
+    catch (e) { toast('Не відкрилось: ' + (e.message || e), true); }
+    if (IOS_APP) try { await navigator.clipboard.writeText(el.dataset.p); } catch (e) {}
+  },
+  dbggrp(el, ev) {
+    if (ev && ev.preventDefault) ev.preventDefault();
+    const row = el.closest('.dbr'); if (!row || !row._g) return;
+    row.classList.toggle('open'); dbgGrpFill(row._g);
+  },
   dbgopen() { let m = 'tab'; try { m = localStorage.getItem('dbgmode') || 'tab'; } catch (e) {} dbgShow(m === 'win' ? 'win' : 'tab', null); },
   dbgwinopen() { dbgShow('win', null); },
   dbgclose() { dbgHide(DBG.vt); },
