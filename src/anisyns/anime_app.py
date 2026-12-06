@@ -4420,6 +4420,8 @@ def site_cfg(key):
 
 def site_on(sid, what):
   """what: 'search' | 'news'. За замовчуванням усе ввімкнено."""
+  if site_cfg(sid).get('off'):  # головний перемикач сайту
+    return False
   return site_cfg(sid).get(what, True) is not False
 
 
@@ -4474,12 +4476,36 @@ def _st_set(key, state, ms=0, msg='', detail='', src='check'):
     elif state == 'err':
       n_err += 1
     new = {'state': state, 'prev': o.get('state') or 'unk', 't': round(time.time(), 1), 'ms': int(ms), 'msg': str(msg)[:300], 'detail': str(detail)[-3000:], 'src': src, 'n_ok': n_ok, 'n_err': n_err}
+    wh = _err_where(detail) if state in ('err', 'warn') else None
+    if wh:
+      new['where'] = wh
     if state != 'ok' and o.get('t_ok'):
       new['t_ok'] = o['t_ok']
     if state == 'ok':
       new['t_ok'] = new['t']
     SITE_ST[key] = new
+  if state in ('err', 'warn') and src == 'check':
+    try:
+      dbg_log('warn', '[Сайти] %s: %s%s' % (key, str(msg)[:200], (' · функція ' + new['where']['fn']) if new.get('where') else ''))
+    except Exception:
+      pass
   return new
+
+
+def _err_where(detail):
+  """Остання функція з нашого коду в traceback → де саме шукати помилку (для кнопки «Показати в коді»)."""
+  try:
+    found = None
+    for m in re.finditer(r'File "([^"]+)", line (\d+), in (\w+)', str(detail or '')):
+      fnm = m.group(3)
+      mo = re.search(r'<override:(\w+)>', m.group(1))
+      if mo:
+        fnm = mo.group(1)
+      if fnm in CODE_FNS:
+        found = {'fn': fnm, 'key': CODE_FNS[fnm], 'line': int(m.group(2))}
+    return found
+  except Exception:
+    return None
 
 
 def player_note(name, iframe, referer, ok, msg='', t0=None, tb=''):
@@ -4531,6 +4557,21 @@ def _run_limited(fn, secs):
   return box.get('r'), box.get('e'), box.get('tb', '')
 
 
+def _retry(call, good, tries=3, pause=1.5, budget=45):
+  """Мережа інколи підводить разово: повторюємо перевірку до успіху (до 3 спроб, не довше за budget секунд).
+  call() → (результат, виняток, traceback); good(результат, виняток) → bool. Повертає (результат, виняток, traceback, спроб)."""
+  t_end = time.time() + budget
+  r = ex = tb = None
+  n = 0
+  while n < tries:
+    n += 1
+    r, ex, tb = call()
+    if good(r, ex) or time.time() + pause > t_end or isinstance(ex, Cancelled):
+      break
+    time.sleep(pause)
+  return r, ex, tb, n
+
+
 def _check_one(key):
   """Перевірка одного пункту: 'site:<id>:search' | 'site:<id>:news' | 'player:<key>'."""
   t0 = time.time()
@@ -4543,14 +4584,15 @@ def _check_one(key):
       fn = (lambda: BROWSERS[sid](1)[0])
     else:
       return _st_set(key, 'unk', 0, 'Не підтримується для цього сайту')
-    r, ex, tb = _run_limited(fn, 25)
+    r, ex, tb, tries = _retry(lambda: _run_limited(fn, 20), lambda rr, e: e is None and bool(rr))
     ms = (time.time() - t0) * 1000
+    tn = ' (спроб: %d)' % tries if tries > 1 else ''
     if ex is not None:
-      return _st_set(key, 'err', ms, '%s: %s' % (type(ex).__name__, str(ex)[:200]), tb or str(ex))
+      return _st_set(key, 'err', ms, '%s: %s%s' % (type(ex).__name__, str(ex)[:200], tn), (tb or str(ex)) + ('\nСпроб: %d' % tries))
     n = len(r or [])
     if n == 0:
-      return _st_set(key, 'warn', ms, 'Сайт відповів, але список порожній — можливо, змінилась розмітка або API', 'Запит: %s\nВідповідь: 0 результатів за %d мс' % ('пошук «Наруто»' if what == 'search' else 'каталог, сторінка 1', ms))
-    return _st_set(key, 'ok', ms, 'Знайдено: %d' % n)
+      return _st_set(key, 'warn', ms, 'Сайт відповів, але список порожній — можливо, змінилась розмітка або API' + tn, 'Запит: %s\nВідповідь: 0 результатів за %d мс' % ('пошук «Наруто»' if what == 'search' else 'каталог, сторінка 1', ms))
+    return _st_set(key, 'ok', ms, 'Знайдено: %d%s' % (n, tn))
   if parts[0] == 'player' and len(parts) == 2 and '~' in parts[1]:
     cid = parts[1]
     sid = cid.partition('~')[0]
@@ -4574,14 +4616,15 @@ def _check_one(key):
       if res == 'kodik':
         return kodik_links(sm['iframe'], sm['referer'])[0]
       return res[0]
-    r, ex, tb = _run_limited(fn, 30)
+    r, ex, tb, tries = _retry(lambda: _run_limited(fn, 25), lambda rr, e: e is None and bool(rr))
     ms = (time.time() - t0) * 1000
-    ref = '\nзразок: %s\nсторінка-джерело: %s' % (sm['iframe'][:300], sm.get('referer', ''))
+    tn = ' (спроб: %d)' % tries if tries > 1 else ''
+    ref = '\nзразок: %s\nсторінка-джерело: %s\nСпроб: %d' % (sm['iframe'][:300], sm.get('referer', ''), tries)
     if ex is not None:
-      return _st_set(key, 'err', ms, '%s: %s' % (type(ex).__name__, str(ex)[:200]), (tb or str(ex)) + ref)
+      return _st_set(key, 'err', ms, '%s: %s%s' % (type(ex).__name__, str(ex)[:200], tn), (tb or str(ex)) + ref)
     if not r:
-      return _st_set(key, 'err', ms, 'Плеєр не віддав посилань на відео', 'Порожня відповідь розбору плеєра.' + ref)
-    return _st_set(key, 'ok', ms, 'Посилань: %d (%s)' % (len(r), ', '.join(sorted(r, key=lambda q: qnum(q) or 0)[-3:])))
+      return _st_set(key, 'err', ms, 'Плеєр не віддав посилань на відео' + tn, 'Порожня відповідь розбору плеєра.' + ref)
+    return _st_set(key, 'ok', ms, 'Посилань: %d (%s)%s' % (len(r), ', '.join(sorted(r, key=lambda q: qnum(q) or 0)[-3:]), tn))
   raise ValueError('Невідомий пункт')
 
 
@@ -4643,7 +4686,7 @@ def sites_check(key):
       th = threading.Thread(target=w, daemon=True)
       th.start()
       ths.append(th)
-    t_end = time.time() + 40
+    t_end = time.time() + 70
     for th in ths:
       th.join(max(0.1, t_end - time.time()))
     sites_state_save()
@@ -4653,11 +4696,15 @@ def sites_check(key):
 def sites_all_keys():
   ks = []
   for sid in _site_order():
+    if site_cfg(sid).get('off'):
+      continue
     if sid in SEARCHERS:
       ks.append('site:%s:search' % sid)
     if sid in BROWSERS:
       ks.append('site:%s:news' % sid)
   for sid in _site_order():
+    if site_cfg(sid).get('off'):
+      continue
     for cid in pl_cids(sid):
       ks.append('player:' + cid)
   return ks
@@ -4710,7 +4757,7 @@ def _sites_loop():
 
 
 def _site_what(sid):
-  """Короткий опис, що дає типовий сайт (для меню «Повернути типовий»)."""
+  """Короткий опис, що дає типовий сайт (для меню «Готові сайти»)."""
   w = []
   if sid in SEARCHERS:
     w.append('пошук')
@@ -4737,7 +4784,7 @@ def api_sites():
                 'units': [{'fn': 'custom:' + sid, 'title': 'Код сайту', 'mod': False}] if cs else [{'fn': f, 'title': t, 'mod': f in CODE_OVR, 'stale': f in CODE_STALE} for f, t in CODE_UNITS.get('site:' + sid, [])],
                 'search': {'on': site_on(sid, 'search'), 'st': st('site:%s:search' % sid)} if has_s else None,
                 'news': {'on': site_on(sid, 'news'), 'st': st('site:%s:news' % sid)} if has_n else None,
-                'auto': bool(cfg.get('auto')),
+                'auto': bool(cfg.get('auto')), 'off': bool(cfg.get('off')),
                 'players': pls})
   players = {}
   for sid in _site_order() + [c for c in CUSTOM_SITES if c not in SITE_IDS]:
@@ -4781,11 +4828,7 @@ def _code_text():
   """Текст anime_app.py: з диска або (у збірці PyInstaller) із копії srccopy/."""
   if _CODE_SRC[0] is None:
     txt = ''
-    cands = [globals().get('__file__') or '']
-    mp = getattr(sys, '_MEIPASS', '')
-    if mp:
-      cands += [os.path.join(mp, 'srccopy', 'anime_app.py'), os.path.join(mp, 'anime_app.py')]
-    for pth in cands:
+    for pth in _code_cands():
       try:
         if pth and os.path.isfile(pth) and pth.endswith('.py'):
           with open(pth, encoding='utf8') as f:
@@ -4797,6 +4840,31 @@ def _code_text():
         txt = ''
     _CODE_SRC[0] = txt
   return _CODE_SRC[0]
+
+
+def code_source_diag():
+  """Чому не видно типовий код (для дебаг-меню й повідомлення в редакторі)."""
+  mp = getattr(sys, '_MEIPASS', '')
+  out = {'frozen': bool(getattr(sys, 'frozen', False)), 'file': globals().get('__file__') or '', 'meipass': mp, 'tried': [], 'ok': False}
+  for p in _code_cands():
+    out['tried'].append({'path': p, 'exists': bool(p and os.path.isfile(p))})
+  out['ok'] = bool(_code_text())
+  if mp:
+    try:
+      out['meipass_list'] = sorted(os.listdir(mp))[:40]
+    except Exception:
+      pass
+  return out
+
+
+def _code_cands():
+  cands = [globals().get('__file__') or '']
+  mp = getattr(sys, '_MEIPASS', '')
+  exe = os.path.dirname(getattr(sys, 'executable', '') or '')
+  for base in [mp, exe, os.path.join(exe, '_internal')]:
+    if base:
+      cands += [os.path.join(base, 'srccopy', 'anime_app.py'), os.path.join(base, 'anime_app.py')]
+  return cands
 
 
 def code_default_src(fn):
@@ -4931,6 +4999,11 @@ def _api_key_code(b, op, key):
   with _SITES_LOCK:
     stale = any(f in CODE_STALE for f in fns)
     if op == 'get':
+      miss = [f for f in fns if not _eff_src(f).strip()]
+      if miss:
+        dg = code_source_diag()
+        dbg_log('warn', 'код «%s» недоступний: немає вихідного тексту (%s). Діагностика: %s' % (key, ', '.join(miss), json.dumps(dg, ensure_ascii=False)[:900]))
+        return {'ok': True, 'key': key, 'src': '', 'missing': miss, 'diag': dg, 'modified': False, 'stale': False}
       return {'ok': True, 'key': key, 'src': _key_src(key), 'modified': any(f in CODE_OVR for f in fns), 'stale': stale}
     if op == 'save':
       src = str(b.get('src') or '').replace('\r\n', '\n')
@@ -13685,6 +13758,11 @@ def api_dbg(op, b):
       jobs = list(DBG_JSQ)
       DBG_JSQ.clear()
     return {'ok': True, 'jobs': jobs}
+  if op == 'codediag':  # чому не видно вихідний код сайтів/плеєрів + які правки та патчі зараз діють
+    if not DBG_PATCH['loaded']:
+      dbg_patch_load()
+    return {'ok': True, 'diag': code_source_diag(), 'overrides': sorted(CODE_OVR), 'stale': sorted(CODE_STALE),
+            'patches': [k for k, v in DBG_PATCH['items'].items() if v.get('on')]}
   if op == 'patches':
     if not DBG_PATCH['loaded']:
       dbg_patch_load()
@@ -14101,6 +14179,11 @@ def start():
   notifs_load()
   sites_state_load()
   code_load()
+  try:
+    if not code_source_diag()['ok']:
+      dbg_log('warn', 'Вихідний код сайтів недоступний (у збірці немає srccopy/anime_app.py) — перегляд коду порожній. Перезберіть ПК-версію з оновленим .github/workflows/build-pc.yml. Діагностика: ' + json.dumps(code_source_diag(), ensure_ascii=False)[:700])
+  except Exception:
+    pass
   custom_load()
   _jobs_load()
   crash_init()
@@ -14509,6 +14592,36 @@ body.pl{overflow:hidden!important}
 @media (min-width:700px){.stx-ov{align-items:center}.stx-sh{border-radius:22px;max-height:80vh}}
 .stx-sh-hd{display:flex;gap:10px;align-items:flex-start;margin-bottom:10px}.stx-sh-hd>div{flex:1;min-width:0}.stx-sh-hd b{display:block;font-size:17px}.stx-sh-hd span{font-size:12px;color:var(--mu)}
 .stx-sh-st{display:flex;align-items:center;gap:8px;font-size:15px;margin-bottom:6px}
+.stx-wrap{max-width:760px;padding:4px 16px 40px}
+.stx-top{margin:8px 0}.stx-sched{margin:8px 0}.stx-grid{margin:12px 0;padding:0;max-width:none}.stx-note{margin:10px 0 0}
+.stx-hdb .stx-sub{height:18px;line-height:1.2}.stx-hdb .stx-sub .stx-mini{font-size:11px;line-height:1.2}
+.stx-bar{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0}
+.stx-bt{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;min-height:62px;padding:10px 6px;border:0;border-radius:14px;background:var(--s1,#171923);color:inherit;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;text-align:center;line-height:1.2;transition:background .15s,transform .12s}
+.stx-bt .i{width:21px;height:21px;color:var(--ac,#7c6cff)}.stx-bt:hover{background:var(--s2,#20232f)}.stx-bt:active{transform:scale(.97)}.stx-bt .stx-bdg{position:absolute;top:6px;right:8px;margin:0;font-style:normal}
+.stx-bt.busy{opacity:.8}
+@media (min-width:700px){.stx-bt{flex-direction:row;gap:8px;min-height:46px;font-size:13.5px}}
+#stxl{position:relative;z-index:2500}
+body.stxov .back-d{z-index:2600}body.stxov #toast{z-index:2700}
+.stx-ed{padding-top:calc(14px + max(env(safe-area-inset-top,0px),var(--top,0px)))}
+.stx-hsw{flex:none;margin:0 4px 0 8px}
+.stx-card.stx-dis .stx-hdb{opacity:.55}.stx-card.stx-dis{border-color:transparent}
+.stx-mini.off{color:var(--mu)}.stx-mini.off .stx-dot{background:#7c8aa5}
+.stx-wh{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 4px;padding:9px 12px;border-radius:12px;background:#ffc15e14;border:1px solid #ffc15e40;font-size:13px}
+.stx-hl{background:#ffc15e26;box-shadow:inset 3px 0 0 #ffc15e}
+.stx-miss{padding:18px 14px;line-height:1.5;font-size:14px}.stx-miss b{display:block;font-size:15px;margin-bottom:8px;color:#ffc15e}.stx-miss p{margin:0 0 8px;color:var(--mu)}
+@media (max-width:560px){
+.stx-wrap{padding:2px 12px 32px}.stx-grid{gap:8px;margin:10px 0}
+.stx-card{border-radius:14px}
+.stx-hdb{gap:9px;padding:10px 4px 10px 12px}
+.stx-hdb .stx-mk{width:30px;height:30px;font-size:12px;border-radius:9px}
+.stx-ht>b{font-size:14.5px;line-height:1.2}
+.stx-sub{flex-wrap:nowrap;gap:5px;margin-top:3px;white-space:nowrap}
+.stx-hdb .stx-sub{line-height:1.2;height:16px;overflow:visible}.stx-hdb .stx-sub .stx-kind{font-size:10px;padding:1px 6px}.stx-hdb .stx-sub .stx-mini{font-size:10.5px;gap:4px;line-height:1.2}.stx-hdb .stx-sub .stx-mini .stx-dot{width:6px;height:6px}.stx-hdb .stx-off{font-size:10px}
+.stx-cv{width:20px;height:20px}.stx-cv .i{width:16px;height:16px}
+.stx-hsw{margin:0 2px 0 2px}.stx-hsw input{width:40px;height:24px;border-radius:12px}.stx-hsw input::after{width:20px;height:20px}.stx-hsw input:checked::after{left:18px}
+.stx-hd>.stx-ib{width:32px;height:32px;border-radius:10px;margin:0 10px 0 6px}.stx-hd>.stx-ib .i{width:16px;height:16px}
+.stx-row{padding:9px 12px}
+}
 .stx-sh .grab{margin:-8px 0 0}
 .stx-x{display:none!important}
 @media (min-width:700px){.stx-sh .grab{display:none}.stx-x{display:grid!important}}
@@ -16541,6 +16654,7 @@ function descFit() {  // згорнутий опис: у DOM лишається 
 window.addEventListener('resize', () => { if (document.querySelector('.desc[data-fit]')) descFit(); });
 function render() {
   sitesSync();
+  if (route().name !== 'sites' && document.body.classList.contains('stxov')) stxOvClear();
   document.documentElement.classList.toggle('nosb', S.set.show_scrollbar !== true);
   if (PC_APP && window.__curApply) window.__curApply();
   if (DR.on) return;  // триває перетягування картки
@@ -16688,7 +16802,7 @@ function dlHdrSync() {  // кнопка черги в шапці вкладок 
 function pageHead(t) { return `<div class="bar"><h1>${t}</h1>${netHTML()}${dlHdrBtn()}</div>`; }
 const SITE_LIST = [['aniliberty', 'AniLiberty'], ['yummyani', 'YummyAnime'], ['animevost', 'AnimeVost'], ['animru', 'Anim-RU']];
 function siteRank(id) { const o = S.set.site_order || []; const i = o.indexOf(id); return i < 0 ? 99 : i; }
-function siteOnFor(id, what) { const c = (S.set.site_cfg || {})[id]; return !(c && c[what] === false); }
+function siteOnFor(id, what) { const c = (S.set.site_cfg || {})[id]; return !(c && (c.off || c[what] === false)); }
 function siteList(what) { return SITE_LIST.filter(x => !what || siteOnFor(x[0], what)).sort((a, b) => siteRank(a[0]) - siteRank(b[0])); }  // порядок — як у налаштуваннях
 const SITE_MARK = {yummyani: 'Y', aniliberty: 'AL', animru: 'A', animevost: 'V'};
 let SITES_SIG = '';
@@ -17051,7 +17165,7 @@ function siteGroupHTML() {
 
 /* ───────── Сайти та плеєри (всі імена з префіксом stx) ───────── */
 S.stx = {data: null, loading: false, last: 0, busy: new Set(), sheet: null, ed: null, open: (() => { try { return new Set(JSON.parse(localStorage.getItem('stxopen') || '[]')); } catch (e) { return new Set(); } })()};
-const STX_LBL = {ok: 'Працює', warn: 'Увага', err: 'Не працює', unk: 'Не перевірено', run: 'Перевірка…'};
+const STX_LBL = {off: 'Вимкнено', ok: 'Працює', warn: 'Увага', err: 'Не працює', unk: 'Не перевірено', run: 'Перевірка…'};
 const STX_KIND = {default: 'Типовий', modified: 'Типовий (змінений)', custom: 'Власний'};
 function stxNavSub() {
   const d = S.stx.data; if (!d) return 'Пошук, новинки, плеєри та їхній стан';
@@ -17096,13 +17210,14 @@ function stxSiteCard(s) {
   const pls = s.players.filter(pk => d.players[pk]);
   const busy = ['search', 'news'].some(f => s[f] && S.stx.busy.has('site:' + s.id + ':' + f));
   const custom = s.kind === 'custom';
-  const open = S.stx.open.has(s.id), sst = stxSiteState(s);
+  const open = S.stx.open.has(s.id), sst = s.off ? 'off' : stxSiteState(s);
   const row = (k, f, label, hint) => `<div class="stx-row"><div class="stx-rt"><b>${label}</b><span>${hint}</span></div>${stxSw(s.id, f, s[f].on, label + ': ' + s.name)}${stxChip(k)}</div>`;
   const off = ['search', 'news'].filter(f => s[f] && !s[f].on).length;
-  return `<section class="stx-card stx-${sst}${open ? ' open' : ''}" data-id="${s.id}">
+  return `<section class="stx-card stx-${sst}${s.off ? ' stx-dis' : ''}${open ? ' open' : ''}" data-id="${s.id}">
     <header class="stx-hd"><button class="stx-hdb" data-act="stxtog" data-id="${s.id}" aria-expanded="${open}" aria-label="${esc(s.name)}: ${open ? 'згорнути' : 'розгорнути'}"><span class="site ${s.id} stx-mk">${mark}</span>
-      <span class="stx-ht"><b>${esc(s.name)}</b><span class="stx-sub"><span class="stx-kind ${kind}">${STX_KIND[kind]}</span><span class="stx-mini ${sst}"><i class="stx-dot"></i>${STX_LBL[busy ? 'run' : sst]}</span>${off ? `<span class="stx-off">вимкнено: ${off}</span>` : ''}</span></span>
+      <span class="stx-ht"><b>${esc(s.name)}</b><span class="stx-sub"><span class="stx-kind ${kind}">${STX_KIND[kind]}</span><span class="stx-mini ${sst}"><i class="stx-dot"></i>${STX_LBL[busy && !s.off ? 'run' : sst]}</span>${off && !s.off ? `<span class="stx-off">вимкнено: ${off}</span>` : ''}</span></span>
       <span class="stx-cv">${ico('chev')}</span></button>
+      <label class="sw stx-sw stx-hsw" title="${s.off ? 'Увімкнути' : 'Вимкнути'} сайт"><input type="checkbox" data-stx="en" data-k="${s.id}" ${s.off ? '' : 'checked'} aria-label="Сайт «${esc(s.name)}» увімкнено"></label>
       <button class="stx-ib${busy ? ' busy' : ''}" data-act="stxchk" data-k="site:${s.id}" aria-label="Перевірити ${esc(s.name)}" title="Перевірити сайт і його плеєри">${ico('refresh')}</button></header>
     <div class="stx-fold"><div><div class="stx-body">
       ${custom && !(s.hosts || []).length ? `<div class="stx-row"><div class="stx-rt"><b>Адреси не задано</b><span>У коді, у блоці SITE, допишіть hosts: ['example.com'] — тоді програма впізнає посилання цього сайту</span></div></div>` : ''}
@@ -17113,7 +17228,7 @@ function stxSiteCard(s) {
       <div class="stx-row"><div class="stx-rt"><b>Код сайту</b><span>${s.stale ? 'Типовий код оновився — вашу стару правку відкладено, діє нова версія' : s.modified ? 'Є ваші зміни відносно типового коду' : custom ? 'Код і опис сайту (SITE)' : 'Типовий код підключення — завжди актуальний'}</span></div>
         ${s.modified ? `<button class="btn sm" data-act="stxrstall" data-k="site:${s.id}">${ico('refresh')} Скинути</button>` : ''}
         <button class="btn sm" data-act="stxcode" data-k="site:${s.id}">${ico('code')} Код</button></div>
-      <div class="stx-row"><div class="stx-rt"><b>${custom ? 'Керування сайтом' : 'Видалення'}</b><span>${custom ? 'Назва, адреси, значок і режим задаються в коді (блок SITE) — кнопка «Код» вище' : 'Сайт зникне зі списків; повернути його можна кнопкою «Повернути типовий»'}</span></div>
+      <div class="stx-row"><div class="stx-rt"><b>${custom ? 'Керування сайтом' : 'Видалення'}</b><span>${custom ? 'Назва, адреси, значок і режим задаються в коді (блок SITE) — кнопка «Код» вище' : 'Сайт зникне зі списків; повернути його можна кнопкою «Готові сайти»'}</span></div>
         <button class="btn sm dng" data-act="stxdel" data-id="${s.id}">${ico('trash')} Видалити</button></div>
       <div class="stx-pt">Плеєри на сайті</div>
       ${pls.length ? pls.map(pk => { const p = d.players[pk]; return `<div class="stx-row stx-pl"><div class="stx-rt"><b>${esc(p.name)}${p.modified ? ' <em class="stx-mod">змінений</em>' : ''}${p.stale ? ' <em class="stx-mod">оновлено</em>' : ''}</b><span>${p.sample ? 'Зразок для перевірки є' : 'Зразок буде знайдено автоматично під час перевірки'}</span></div>${stxIcoBtn('stxcode', 'player:' + pk, 'code', 'Код плеєра')}${stxSw('player:' + pk, 'auto', p.auto, 'Регулярна перевірка: ' + p.name)}${stxChip('player:' + pk)}</div>`; }).join('') : '<div class="stx-row dis"><div class="stx-rt"><span>Плеєрів поки не виявлено — сайт знайде їх сам під час перевірки (кнопка ↻ на картці сайту)</span></div></div>'}
@@ -17133,6 +17248,7 @@ function stxSheetHTML() {
       <dt>Тривалість</dt><dd>${o.ms ? o.ms + ' мс' : '—'}</dd>
       <dt>Востаннє працював</dt><dd>${fmt(o.t_ok)}</dd>
       <dt>Успіхів / помилок</dt><dd>${o.n_ok || 0} / ${o.n_err || 0}</dd></dl>
+    ${o.where && st !== 'ok' ? `<div class="stx-wh"><span>Помилка в функції <code>${esc(o.where.fn)}</code></span><button class="btn sm" data-act="stxgo" data-fn="${esc(o.where.fn)}" data-key="${esc(o.where.key)}">${ico('code')} Показати в коді</button></div>` : ''}
     ${err && st !== 'ok' ? `<div class="stx-eh"><b>Деталі помилки</b><button class="btn sm" data-act="stxcopy" data-k="${esc(k)}">${ico('copy')} Копіювати</button></div><pre class="stx-pre" tabindex="0">${esc(err)}</pre>` : ''}
     <div class="stx-act"><button class="btn" data-act="stxchk" data-k="${esc(k)}">${ico('refresh')} Перевірити знову</button></div>
   </div></div>`;
@@ -17144,23 +17260,38 @@ function stxHTML() {
   const anyBusy = T.busy.size > 0;
   return head + `<div class="stx-wrap">
     <div class="stx-top">
-      <div class="stx-sum"><b>Стан сайтів і плеєрів</b><span>Перевіряється, коли ви відкриваєте цю сторінку, і за розкладом — для вибраних. У фоні нічого не опитується.</span></div>
-      <button class="btn stx-all${anyBusy ? ' busy' : ''}" data-act="stxchk" data-k="all">${ico('refresh')} Перевірити все</button>
+      <div class="stx-sum"><b>Стан сайтів і плеєрів</b><span>Сайт чи плеєр перевіряється при вході сюди, лише якщо з останньої перевірки минув вибраний інтервал, і вручну. У фоні — тільки з «Регулярна перевірка».</span></div>
     </div>
-    <div class="stx-top stx-tools"><button class="btn" data-act="stxadd">${ico('plus')} Додати свій сайт</button><button class="btn" data-act="stxrestore">${ico('refresh')} Повернути типовий${d.deleted && d.deleted.length ? ` <span class="stx-bdg">${d.deleted.length}</span>` : ''}</button></div>
+    <div class="stx-bar">
+      <button class="stx-bt stx-all${anyBusy ? ' busy' : ''}" data-act="stxchk" data-k="all">${ico('refresh')}<span>Перевірити все</span></button>
+      <button class="stx-bt" data-act="stxadd">${ico('plus')}<span>Свій сайт</span></button>
+      <button class="stx-bt" data-act="stxrestore">${ico('grp')}<span>Готові сайти</span>${d.deleted && d.deleted.length ? `<em class="stx-bdg">${d.deleted.length}</em>` : ''}</button>
+    </div>
     <div class="stx-sched">
-      <div class="stx-row"><div class="stx-rt"><b>Як часто перевіряти</b><span>Лише ті сайти й плеєри, біля яких увімкнено «Регулярна перевірка»</span></div>
+      <div class="stx-row"><div class="stx-rt"><b>Як часто перевіряти</b><span>Через скільки після останньої перевірки сайт чи плеєр перевіряється знову</span></div>
         <div class="stsel"><select id="stxhrs" aria-label="Інтервал перевірки">${[1, 3, 6, 12, 24, 72].map(h => `<option value="${h}"${h === d.chk.hours ? ' selected' : ''}>${h < 24 ? 'Кожні ' + h + ' год' : 'Кожні ' + (h / 24) + ' д'}</option>`).join('')}</select></div></div>
       <div class="stx-row"><div class="stx-rt"><b>Сповіщати про збій</b><span>Повідомлення, коли щось, що ви стежите, перестало працювати</span></div>${stxSw('', 'notify', d.chk.notify, 'Сповіщати про збій')}</div>
     </div>
     <div class="stx-grid">${d.sites.map(stxSiteCard).join('')}</div>
     <p class="stx-note">Плеєри в кожного сайту свої — зі своїм станом і перевіркою. Зразок для перевірки сайт знаходить сам (пошук → аніме → серія), тож відкривати серії не потрібно. Код плеєра одного типу спільний для сайтів, які його використовують.</p>
-  </div>${stxSheetHTML()}${stxEdHTML()}${stxDlgHTML()}`;
+  </div>`;
 }
 async function stxLoad() {
   const T = S.stx; if (T.loading) return; T.loading = true;
   try { T.data = await api('/api/sites', {}); T.err = ''; } catch (e) { T.err = 'Не вдалося завантажити: ' + (e.message || e); }
   T.loading = false; stxPaint();
+}
+function stxOvClear() {
+  const L = document.getElementById('stxl'); if (L && L.firstChild) L.innerHTML = '';
+  document.body.classList.remove('stxov');
+  if (S.stx) { S.stx.sheet = null; S.stx.ed = null; S.stx.dlg = null; }
+}
+function stxOvPaint() {  // шторки й редактор живуть на рівні body, а не в колонці сторінки: затемнення на все вікно, підтвердження — поверх
+  let L = document.getElementById('stxl'); if (!L) { L = document.createElement('div'); L.id = 'stxl'; document.body.appendChild(L); }
+  const html = stxSheetHTML() + stxEdHTML() + stxDlgHTML(), keep = stxEdKeep();
+  if (!html) { if (L.firstChild) L.innerHTML = ''; } else { try { morphInto(L, html); } catch (e) { L.innerHTML = html; } }
+  stxEdRestore(keep);
+  document.body.classList.toggle('stxov', !!L.querySelector('.stx-ov'));
 }
 function stxPaint(force) {
   if (S.stx.dlg && S.stx.dlg.mode !== 'restore' && !force) return;
@@ -17170,12 +17301,17 @@ function stxPaint(force) {
   if (pre) return;  // не перемальовуємо, поки виділяють текст помилки
   const keep = stxEdKeep(), cw = $('.stx-cw'), cy = cw ? cw.scrollTop : 0, ed = $('.stx-ed'), ey = ed ? ed.scrollTop : 0;
   render(); window.scrollTo(0, y);
-  stxEdRestore(keep); const cw2 = $('.stx-cw'); if (cw2 && !keep) cw2.scrollTop = cy; const ed2 = $('.stx-ed'); if (ed2) ed2.scrollTop = ey;
+  stxEdRestore(keep); stxOvPaint(); const cw2 = $('.stx-cw'); if (cw2 && !keep) cw2.scrollTop = cy; const ed2 = $('.stx-ed'); if (ed2) ed2.scrollTop = ey;
 }
 async function stxEnter() {
   const T = S.stx; if (T.in) return; T.in = true;
-  if (!T.data) await stxLoad(); else stxLoad();
-  if (T.data && Date.now() - T.last > 5 * 60000) { T.last = Date.now(); stxRun('all'); }
+  if (!T.data) await stxLoad(); else await stxLoad();
+  const d = T.data; if (!d) return;
+  const lim = (d.chk.hours || 6) * 3600, now = Date.now() / 1000, offP = new Set();
+  d.sites.filter(x => x.off).forEach(x => (x.players || []).forEach(p => offP.add('player:' + p)));
+  const offS = new Set(d.sites.filter(x => x.off).map(x => x.id));
+  const due = stxAll(d).filter(x => !offP.has(x.k) && !(x.k.startsWith('site:') && offS.has(x.k.split(':')[1])) && (!x.st || !x.st.t || now - x.st.t > lim)).map(x => x.k);
+  if (due.length) stxRun(due);  // лише те, що давно не перевірялось (інтервал — з налаштувань); час останньої перевірки зберігається на сервері
 }
 function stxKeys(k) {
   const d = S.stx.data; if (!d) return [];
@@ -17188,7 +17324,7 @@ function stxKeys(k) {
   return [k];
 }
 async function stxRun(k) {
-  const T = S.stx, ks = stxKeys(k).filter(x => !T.busy.has(x)); if (!ks.length) return;
+  const T = S.stx, ks = (Array.isArray(k) ? k : stxKeys(k)).filter(x => !T.busy.has(x)); if (!ks.length) return;
   ks.forEach(x => T.busy.add(x)); stxPaint();
   let i = 0;
   const w = async () => {
@@ -17211,6 +17347,13 @@ async function sitesRefresh() {  // після змін у наборі сайт
 function stxToggle(el) {
   const k = el.dataset.k, f = el.dataset.stx, v = el.checked, d = S.stx.data;
   if (f === 'notify') { stxSched({notify: v}); return; }
+  if (f === 'en') {  // головний перемикач сайту: вимкнений не шукається, не з'являється в новинках і не перевіряється
+    const cf = {...(S.set.site_cfg || {})}; cf[k] = {...(cf[k] || {}), off: !v}; S.set.site_cfg = cf;
+    api('/api/settings', {site_cfg: cf}).catch(e => toast(e.message, true));
+    const s = d && d.sites.find(x => x.id === k); if (s) s.off = !v;
+    S.nw.want = 0; if (!v && S.nw.site === k) S.nw.site = 'mix';
+    stxPaint(); return;
+  }
   const cfg = {...(S.set.site_cfg || {})}; cfg[k] = {...(cfg[k] || {}), [f]: v}; S.set.site_cfg = cfg;
   api('/api/settings', {site_cfg: cfg}).catch(e => toast(e.message, true));
   if (d) {
@@ -17227,8 +17370,8 @@ function stxDlgHTML() {
   const D = S.stx.dlg; if (!D) return '';
   if (D.mode === 'restore') {
     const g = (S.stx.data && S.stx.data.deleted) || [];
-    return `<div class="stx-ov" data-act="stxdlgx"><div class="stx-sh stx-pk" role="dialog" aria-modal="true" aria-label="Повернути типовий сайт" data-stop="1"><div class="grab"></div>
-      <div class="stx-sh-hd"><div><b>Повернути типовий сайт</b><span>${g.length ? 'Натисніть на сайт, щоб повернути його' : 'Видалених типових сайтів немає'}</span></div><button class="stx-ib stx-x" data-act="stxdlgx" aria-label="Закрити">${ico('close')}</button></div>
+    return `<div class="stx-ov" data-act="stxdlgx"><div class="stx-sh stx-pk" role="dialog" aria-modal="true" aria-label="Готові сайти" data-stop="1"><div class="grab"></div>
+      <div class="stx-sh-hd"><div><b>Готові сайти</b><span>${g.length ? 'Натисніть на сайт, щоб повернути його' : 'Видалених типових сайтів немає'}</span></div><button class="stx-ib stx-x" data-act="stxdlgx" aria-label="Закрити">${ico('close')}</button></div>
       ${g.length ? `<div class="stx-pkg">${g.map(x => `<button class="stx-pkt" data-act="stxrest1" data-id="${esc(x.id)}" aria-label="Повернути ${esc(x.name)}"><span class="site ${esc(x.id)} stx-pkm">${esc(SITE_MARK[x.id] || x.name[0])}</span><span class="stx-pkx"><b>${esc(x.name)}</b><small>${esc(x.what || 'Типовий сайт')}</small></span><span class="stx-pkp">${ico('plus')} Повернути</span></button>`).join('')}</div>`
         : `<div class="stx-pke"><span class="stx-pkok">${ico('check')}</span><b>Усі типові сайти на місці</b><small>Коли видалите типовий сайт, він з'явиться тут</small></div>`}</div></div>`;
   }
@@ -17259,7 +17402,7 @@ function stxEdHTML() {
   const dirty = E.edit && stxEdVal() !== E.src;
   const errs = stxEdKeys(E.key).map(k => ({k, o: stxGet(k)})).filter(x => x.o && (x.o.state === 'err' || x.o.state === 'warn') && (x.o.detail || x.o.msg));
   const lines = (E.src || '').replace(/\n$/, '').split('\n');
-  const body = E.loading ? '<div class="stx-load">Завантажуємо код…</div>' : E.edit
+  const body = E.missing ? `<div class="stx-miss"><b>Вихідний код недоступний у цій збірці</b><p>Програма не знайшла власний текст коду (у ПК-збірці немає копії <code>srccopy/anime_app.py</code>). Замініть у репозиторії файл <code>.github/workflows/build-pc.yml</code> на новий (папка прихована) і запустіть Build PC заново.</p><p>Деталі — у дебаг-меню (журнал), рядок «Вихідний код…».</p></div>` : E.loading ? '<div class="stx-load">Завантажуємо код…</div>' : E.edit
     ? `<textarea id="stxta" class="stx-ta" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" wrap="off" aria-label="Код: ${esc(stxEdTitle(E.key))}">${esc(E.draft != null ? E.draft : E.src)}</textarea>`
     : `<pre class="stx-code" tabindex="0" aria-label="Код: ${esc(stxEdTitle(E.key))}">${lines.map((l, i) => `<span class="stx-l${/^\s*#/.test(l) ? ' stx-cm' : ''}"><i>${i + 1}</i>${esc(l) || ' '}</span>`).join('')}</pre>`;
   const errHtml = errs.length ? `<details class="stx-erp"${E.errOpen ? ' open' : ''} data-ek="1"><summary>Остання помилка${errs.length > 1 ? ' (' + errs.length + ')' : ''}</summary>${errs.map(x => {
@@ -17293,11 +17436,25 @@ function stxEdRestore(k) {
   if (k.f) { try { t.focus({preventScroll: true}); t.setSelectionRange(k.s, k.e); } catch (e) {} }
 }
 const stxEdBody = (E, o) => E.fn.startsWith('custom:') ? {...o, fn: E.fn} : {...o, key: E.key};  // власний сайт — один файл, типовий — усі функції сайту разом
+async function stxEdLeave() {  // true — можна йти далі (зміни збережено або свідомо відкинуто)
+  if (!stxEdDirty()) return true;
+  if (await askConfirm('Зберегти зміни?', 'Ви змінили код. Зберегти перед виходом? «Скасувати» — не зберігати (далі запитаю ще раз).', 'Зберегти', false)) return (await A.stxsave()) === true;
+  return await askConfirm('Вийти без збереження?', 'Усі зміни коду буде втрачено.', 'Вийти без збереження', true);
+}
 async function stxEdLoad(fn) {
   const E = S.stx.ed; E.fn = fn; E.loading = true; E.edit = false; E.draft = null; E.err = ''; stxPaint();
-  try { const r = await api('/api/site_code', stxEdBody(E, {op: 'get'})); if (S.stx.ed !== E || E.fn !== fn) return; E.src = r.src; E.stale = !!r.stale; E.loading = false; }
+  try { const r = await api('/api/site_code', stxEdBody(E, {op: 'get'})); if (S.stx.ed !== E || E.fn !== fn) return; E.src = r.src; E.stale = !!r.stale; E.missing = r.missing ? r : null; E.loading = false; }
   catch (e) { E.loading = false; E.src = ''; E.err = 'Не вдалося завантажити код: ' + (e.message || e); }
   stxPaint();
+  if (E.goFn && !E.missing) setTimeout(() => stxEdShowFn(E), 60);
+}
+function stxEdShowFn(E) {  // прокрутити код до функції, де сталась помилка, і підсвітити її рядок
+  const fn = E.goFn; E.goFn = ''; if (!fn) return;
+  const ls = (E.src || '').replace(/\n$/, '').split('\n'), i = ls.findIndex(l => new RegExp('^(async\\s+)?def\\s+' + fn + '\\b').test(l));
+  const row = i >= 0 ? document.querySelectorAll('.stx-cw .stx-l')[i] : null;
+  if (!row) return;
+  row.classList.add('stx-hl'); row.scrollIntoView({block: 'start'});
+  const cw = $('.stx-cw'); if (cw) cw.scrollTop = Math.max(0, cw.scrollTop - 8);
 }
 function stxEdDirty() { const E = S.stx.ed; return !!(E && E.edit && stxEdVal() !== E.src); }
 function stxEdGoLine(msg) {
@@ -19299,7 +19456,7 @@ const A = {
   },
   async stxdel(el) {
     const id = el.dataset.id, s = S.stx.data.sites.find(x => x.id === id); if (!s) return;
-    const msg = s.kind === 'custom' ? '«' + s.name + '» буде видалено разом із його кодом. Це незворотно.' : '«' + s.name + '» зникне зі списків, але його можна буде повернути кнопкою «Повернути типовий». Аніме з цього сайту в бібліотеці лишаться.';
+    const msg = s.kind === 'custom' ? '«' + s.name + '» буде видалено разом із його кодом. Це незворотно.' : '«' + s.name + '» зникне зі списків, але його можна буде повернути кнопкою «Готові сайти». Аніме з цього сайту в бібліотеці лишаться.';
     if (!(await askConfirm(s.kind === 'custom' ? 'Видалити власний сайт?' : 'Видалити типовий сайт?', msg, 'Видалити', true))) return;
     try { const r = await api('/api/site_manage', {op: 'delete', id}); S.stx.data = r.view; sitesRefresh(); toast('Видалено', false); stxPaint(true); }
     catch (e) { toast(e.message || String(e), true); }
@@ -19314,6 +19471,16 @@ const A = {
     c.classList.toggle('open', o); el.setAttribute('aria-expanded', o);
     try { localStorage.setItem('stxopen', JSON.stringify([...T.open])); } catch (e) {}
   },
+  stxgo(el) {  // з вікна помилки — одразу в код, до потрібної функції
+    let key = el.dataset.key; const d = S.stx.data;
+    if (key.startsWith('player:') && !d.players[key.slice(7)]) {  // код плеєра спільний: беремо плеєр цього типу, що є на сторінці
+      const cid = Object.keys(d.players).find(c => d.players[c].base === key.slice(7)); if (cid) key = 'player:' + cid;
+    }
+    const u = stxEdUnits(key); if (!u.length) { toast('Код цієї функції недоступний для перегляду', true); return; }
+    S.stx.sheet = null;
+    S.stx.ed = {key, fn: u[0].fn, src: '', edit: false, draft: null, loading: true, err: '', goFn: el.dataset.fn};
+    stxEdLoad(u[0].fn);
+  },
   stxcode(el) {
     const key = el.dataset.k, u = stxEdUnits(key); if (!u.length) return;
     S.stx.ed = {key, fn: u[0].fn, src: '', edit: false, draft: null, loading: true, err: ''};
@@ -19321,22 +19488,23 @@ const A = {
   },
   async stxedx(el, ev) {
     if (ev && ev.target && ev.target.closest && ev.target.closest('[data-stop]') && !ev.target.closest('button[data-act="stxedx"]')) return;
-    if (stxEdDirty() && !(await askConfirm('Закрити без збереження?', 'Є незбережені зміни коду — вони зникнуть.', 'Закрити', true))) return;
+    if (!(await stxEdLeave())) return;
     S.stx.ed = null; stxPaint();
   },
   stxedit() { const E = S.stx.ed; if (!E || E.loading) return; E.edit = true; E.draft = E.src; E.err = ''; stxPaint(); setTimeout(() => { const t = $('#stxta'); if (t) t.focus({preventScroll: true}); }, 30); },
-  async stxcancel() { const E = S.stx.ed; if (!E) return; if (stxEdDirty() && !(await askConfirm('Відкинути зміни?', 'Незбережені зміни коду зникнуть.', 'Відкинути', true))) return; E.edit = false; E.draft = null; E.err = ''; stxPaint(); },
+  async stxcancel() { const E = S.stx.ed; if (!E) return; if (!(await stxEdLeave())) return; if (S.stx.ed !== E) return; E.edit = false; E.draft = null; E.err = ''; stxPaint(); },
   async stxsave() {
-    const E = S.stx.ed; if (!E || !E.edit) return;
+    const E = S.stx.ed; if (!E || !E.edit) return false;
     const val = stxEdVal(), fn = E.fn;
     try {
       const r = await api('/api/site_code', stxEdBody(E, {op: 'save', src: val}));
-      if (S.stx.ed !== E) return;
+      if (S.stx.ed !== E) return false;
       S.stx.data = r.view; E.src = val.endsWith('\n') ? val : val + '\n'; E.edit = false; E.draft = null; E.err = ''; sitesRefresh();
       toast(r.modified ? 'Збережено — код змінено. Перевіряю…' : 'Збережено (збігається з типовим)', false);
       stxPaint();
-      stxRun(E.key.startsWith('site:') ? E.key : E.key);
-    } catch (e) { E.err = e.message || String(e); E.draft = val; stxPaint(); setTimeout(() => stxEdGoLine(E.err), 40); }
+      stxRun(E.key);
+      return true;
+    } catch (e) { E.err = e.message || String(e); E.draft = val; stxPaint(); setTimeout(() => stxEdGoLine(E.err), 40); return false; }
   },
   async stxkeep() {
     const E = S.stx.ed; if (!E || !(await askConfirm('Повернути вашу стару правку?', 'Вона знову ляже поверх нової типової версії — виправлення в новій версії цього коду перестануть діяти.', 'Повернути', false))) return;
