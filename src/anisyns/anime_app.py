@@ -4372,10 +4372,12 @@ PLAYERS_KNOWN = [  # (ключ, назва, опис)
 ]
 PL_NAMES = {k: n for k, n, _ in PLAYERS_KNOWN}
 PL_DESC = {k: d for k, _, d in PLAYERS_KNOWN}
-SITE_PLAYERS_DEF = {'yummyani': ['kodik', 'cvh', 'alloha', 'vk'], 'aniliberty': ['generic'], 'animevost': ['generic'], 'animru': ['generic']}
+SITE_PLAYERS_DEF = {'yummyani': ['kodik', 'cvh', 'alloha', 'vk']}  # плеєри, відомі наперед; решту сайт показує, коли їх знайдено на його серіях
+# Плеєри — окремо для кожного сайту: ключ «сайт~плеєр» (cid). Плеєри без впізнаної назви: «Плеєр 1», «Плеєр 2» … (різні за хостом).
 SITE_ST = {}      # 'site:<id>:search' | 'site:<id>:news' | 'player:<key>' → {'state','t','ms','msg','detail','src','n_ok','n_err'}
-PL_SITES = {}     # id сайту → [ключі плеєрів, які ми бачили на цьому сайті]
-PL_SAMPLE = {}    # ключ плеєра → {'iframe','referer','t'} — останній приклад, на якому плеєр працював (для перевірок)
+PL_SITES = {}     # id сайту → [id плеєрів (pid), які ми бачили на цьому сайті]
+PL_SAMPLE = {}    # «сайт~pid» → {'iframe','referer','t'} — приклад, на якому плеєр працював (для перевірок)
+DISC_T = {}       # id сайту → час останнього автопошуку зразків
 _SITES_LOCK = threading.RLock()
 _SITES_RUN = {}   # ключ → час початку перевірки (щоб не запускати двічі)
 
@@ -4391,7 +4393,8 @@ def sites_state_load():
     with _SITES_LOCK:
       SITE_ST.update(d.get('st') or {})
       PL_SITES.update(d.get('ps') or {})
-      PL_SAMPLE.update(d.get('sm') or {})
+      PL_SAMPLE.update({k: v for k, v in (d.get('sm') or {}).items() if '~' in k})  # старі зразки без сайту ігноруємо
+      DISC_T.update(d.get('dt') or {})
   except Exception:
     pass
 
@@ -4399,7 +4402,7 @@ def sites_state_load():
 def sites_state_save():
   try:
     with _SITES_LOCK:
-      d = {'st': SITE_ST, 'ps': PL_SITES, 'sm': PL_SAMPLE}
+      d = {'st': SITE_ST, 'ps': PL_SITES, 'sm': PL_SAMPLE, 'dt': DISC_T}
       txt = json.dumps(d, ensure_ascii=False)
     tmp = _sites_path() + '.tmp'
     with open(tmp, 'w', encoding='utf8') as f:
@@ -4438,6 +4441,30 @@ def player_key(name, iframe=''):
   return 'generic'
 
 
+def pl_pid(pk, iframe=''):
+  """Плеєр усередині сайту: відомі — за ключем, решта — за хостом (різні хости = різні «Плеєр N»)."""
+  if pk != 'generic':
+    return pk
+  return 'generic_' + (re.sub(r'\W+', '_', _host_of(iframe or '')).strip('_') or 'x')[:40]
+
+
+def pl_base(cid):
+  return cid.split('~', 1)[-1].split('_', 1)[0]
+
+
+def pl_name(cid):
+  sid, _, pid = cid.partition('~')
+  b = pl_base(cid)
+  if b != 'generic':
+    return PL_NAMES.get(b, b)
+  g = [p for p in (PL_SITES.get(sid) or []) if p.startswith('generic')]
+  return 'Плеєр %d' % ((g.index(pid) + 1) if pid in g else len(g) + 1)
+
+
+def pl_cids(sid):
+  return [sid + '~' + p for p in dict.fromkeys((SITE_PLAYERS_DEF.get(sid) or []) + (PL_SITES.get(sid) or []))]
+
+
 def _st_set(key, state, ms=0, msg='', detail='', src='check'):
   with _SITES_LOCK:
     o = SITE_ST.get(key) or {}
@@ -4460,15 +4487,18 @@ def player_note(name, iframe, referer, ok, msg='', t0=None, tb=''):
   try:
     pk = player_key(name, iframe)
     sid = site_info(referer or '')['id']
+    if sid == 'other':
+      return
+    pid = pl_pid(pk, iframe)
+    cid = sid + '~' + pid
     ms = int((time.time() - t0) * 1000) if t0 else 0
     with _SITES_LOCK:
-      if sid != 'other':
-        lst = PL_SITES.setdefault(sid, [])
-        if pk not in lst:
-          lst.append(pk)
+      lst = PL_SITES.setdefault(sid, [])
+      if pid not in lst:
+        lst.append(pid)
       if ok and iframe:
-        PL_SAMPLE[pk] = {'iframe': iframe[:600], 'referer': (referer or '')[:300], 'sid': sid, 't': round(time.time(), 1)}
-    _st_set('player:' + pk, 'ok' if ok else 'err', ms, '' if ok else msg, tb or ('' if ok else msg) + ('\nпосилання плеєра: ' + (iframe or '')[:300]), 'use')
+        PL_SAMPLE[cid] = {'iframe': iframe[:600], 'referer': (referer or '')[:300], 'sid': sid, 't': round(time.time(), 1)}
+    _st_set('player:' + cid, 'ok' if ok else 'err', ms, '' if ok else msg, tb or ('' if ok else msg) + ('\nпосилання плеєра: ' + (iframe or '')[:300]), 'use')
     _sites_dirty()
   except Exception:
     pass
@@ -4521,11 +4551,23 @@ def _check_one(key):
     if n == 0:
       return _st_set(key, 'warn', ms, 'Сайт відповів, але список порожній — можливо, змінилась розмітка або API', 'Запит: %s\nВідповідь: 0 результатів за %d мс' % ('пошук «Наруто»' if what == 'search' else 'каталог, сторінка 1', ms))
     return _st_set(key, 'ok', ms, 'Знайдено: %d' % n)
-  if parts[0] == 'player' and len(parts) == 2 and parts[1] in PL_NAMES:
-    pk = parts[1]
-    sm = PL_SAMPLE.get(pk)
+  if parts[0] == 'player' and len(parts) == 2 and '~' in parts[1]:
+    cid = parts[1]
+    sid = cid.partition('~')[0]
+    pk = pl_base(cid)
+    sm = PL_SAMPLE.get(cid)
+    if not sm:  # зразка ще немає — сайт сам знаходить його: пошук → аніме → серія → плеєри
+      _discover(sid, True)
+      sm = PL_SAMPLE.get(cid)
+      t_w = time.time() + 45
+      while not sm and time.time() - DISC_T.get(sid, 0) < 60 and time.time() < t_w:  # пошук зразків уже йде в сусідній перевірці — чекаємо його
+        time.sleep(1)
+        sm = PL_SAMPLE.get(cid)
     if not sm:
-      return _st_set(key, 'unk', 0, 'Ще немає зразка: відкрийте будь-яку серію, що йде через цей плеєр, — після цього його можна перевіряти', '', 'check')
+      old = SITE_ST.get(key)
+      if old and old.get('state') in ('ok', 'err', 'warn'):
+        return old
+      return _st_set(key, 'unk', 0, 'Зразка для цього плеєра на сайті поки не знайдено — спробуйте ще раз пізніше або відкрийте серію з цим плеєром', '', 'check')
 
     def fn():
       res = player_links(pk if pk != 'generic' else '', sm['iframe'], sm['referer'])
@@ -4541,6 +4583,36 @@ def _check_one(key):
       return _st_set(key, 'err', ms, 'Плеєр не віддав посилань на відео', 'Порожня відповідь розбору плеєра.' + ref)
     return _st_set(key, 'ok', ms, 'Посилань: %d (%s)' % (len(r), ', '.join(sorted(r, key=lambda q: qnum(q) or 0)[-3:])))
   raise ValueError('Невідомий пункт')
+
+
+def _discover(sid, force=False):
+  """Сайт сам знаходить зразки плеєрів: шукає популярне аніме, бере першу серію й опитує її плеєри
+  (результат записується через player_note — так з'являються плеєри сайту, їх зразки та статуси)."""
+  with _SITES_LOCK:
+    if time.time() - DISC_T.get(sid, 0) < (600 if force else 6 * 3600):
+      return
+    DISC_T[sid] = time.time()
+  fn = SEARCHERS.get(sid)
+  if not fn and sid in CUSTOM_SITES:
+    fn = lambda q: custom_search(sid, q)
+  if not fn:
+    return
+
+  def work():
+    for q in ('Наруто', 'Атака титанів'):
+      res = fn(q) or []
+      for it in res[:2]:
+        if not it.get('url'):
+          continue
+        name, eps, one, meta = _fetch_episodes(it['url'])
+        for e in (eps or [])[:2]:
+          if callable(e.get('resolve')):
+            e['resolve']()
+            return
+  _r, ex, _tb = _run_limited(work, 50)
+  if ex is not None:
+    dbg_log('info', 'автопошук зразків плеєрів для «%s»: %s: %s' % (SITE_NAMES.get(sid, sid), type(ex).__name__, str(ex)[:160]))
+  sites_state_save()
 
 
 def sites_check(key):
@@ -4562,6 +4634,8 @@ def sites_check(key):
         try:
           _check_one(k)
           _sites_notify(k)
+          if k.endswith(':search') and k.startswith('site:'):
+            _discover(k.split(':')[1])
         except Exception as ex:
           _st_set(k, 'err', 0, str(ex)[:200], traceback.format_exc())
         finally:
@@ -4583,8 +4657,9 @@ def sites_all_keys():
       ks.append('site:%s:search' % sid)
     if sid in BROWSERS:
       ks.append('site:%s:news' % sid)
-  for pk, _n, _d in PLAYERS_KNOWN:
-    ks.append('player:' + pk)
+  for sid in _site_order():
+    for cid in pl_cids(sid):
+      ks.append('player:' + cid)
   return ks
 
 
@@ -4605,7 +4680,7 @@ def _sites_notify(key):
   if parts[0] == 'site':
     title = '%s: %s не працює' % (SITE_NAMES.get(parts[1], parts[1]), 'пошук' if parts[2] == 'search' else 'новинки')
   else:
-    title = 'Плеєр %s не працює' % PL_NAMES.get(parts[1], parts[1])
+    title = '%s: %s не працює' % (SITE_NAMES.get(parts[1].partition('~')[0], parts[1].partition('~')[0]), pl_name(parts[1]))
   notif_add('site', title=title, msg=o.get('msg', ''), key=key)
 
 
@@ -4653,7 +4728,7 @@ def api_sites():
   out = []
   for sid in _site_order() + [c for c in CUSTOM_SITES if c not in SITE_IDS]:
     cs = CUSTOM_SITES.get(sid)
-    pls = list(dict.fromkeys((SITE_PLAYERS_DEF.get(sid) or []) + (PL_SITES.get(sid) or [])))
+    pls = pl_cids(sid)
     cfg = site_cfg(sid)
     has_s, has_n = sid in SEARCHERS, sid in BROWSERS
     out.append({'id': sid, 'name': SITE_NAMES.get(sid, sid), 'kind': 'custom' if cs else 'default', 'modified': False if cs else code_modified('site:' + sid),
@@ -4664,7 +4739,13 @@ def api_sites():
                 'news': {'on': site_on(sid, 'news'), 'st': st('site:%s:news' % sid)} if has_n else None,
                 'auto': bool(cfg.get('auto')),
                 'players': pls})
-  players = {pk: {'name': PL_NAMES[pk], 'desc': PL_DESC[pk], 'modified': code_modified('player:' + pk), 'stale': code_stale('player:' + pk), 'units': [{'fn': f, 'title': t, 'mod': f in CODE_OVR, 'stale': f in CODE_STALE} for f, t in CODE_UNITS.get('player:' + pk, [])], 'auto': bool(site_cfg('player:' + pk).get('auto')), 'st': st('player:' + pk), 'sample': bool(PL_SAMPLE.get(pk))} for pk in PL_NAMES}
+  players = {}
+  for sid in _site_order() + [c for c in CUSTOM_SITES if c not in SITE_IDS]:
+    for cid in pl_cids(sid):
+      b = pl_base(cid)
+      players[cid] = {'name': pl_name(cid), 'base': b, 'site': sid, 'desc': PL_DESC.get(b, ''), 'modified': code_modified('player:' + b), 'stale': code_stale('player:' + b),
+                      'units': [{'fn': f, 'title': t, 'mod': f in CODE_OVR, 'stale': f in CODE_STALE} for f, t in CODE_UNITS.get('player:' + b, [])],
+                      'auto': bool(site_cfg('player:' + cid).get('auto')), 'st': st('player:' + cid), 'sample': bool(PL_SAMPLE.get(cid))}
   c = SETTINGS.get('site_chk') or {}
   gone = [{'id': x, 'name': SITE_NAMES.get(x, x), 'what': _site_what(x)} for x in SITE_DEFAULT if site_cfg(x).get('deleted')]
   return {'sites': out, 'deleted': gone, 'players': players, 'chk': {'hours': int(c.get('hours') or 6), 'notify': c.get('notify', True) is not False}, 't': now}
@@ -4811,8 +4892,108 @@ def code_stale(key):
   return any(fn in CODE_STALE for fn, _t in CODE_UNITS.get(key, []))
 
 
+def _key_fns(key):
+  if key.startswith('player:') and '~' in key:  # код плеєра спільний для всіх сайтів, де цей тип плеєра
+    key = 'player:' + pl_base(key[7:])
+  return [fn for fn, _t in CODE_UNITS.get(key, [])]
+
+
+def _eff_src(fn):
+  return CODE_OVR.get(fn) or code_default_src(fn)
+
+
+def _key_src(key):
+  """Повний код сайту або плеєра: усі його функції підряд, як один файл."""
+  return '\n\n'.join(_eff_src(fn).strip('\n') for fn in _key_fns(key)) + '\n'
+
+
+def _split_funcs(src):
+  """Розбирає повний код на функції: {ім'я: текст}. Кидає ValueError із номером рядка."""
+  import ast
+  try:
+    tree = ast.parse(src, '<code>')
+  except SyntaxError as ex:
+    raise ValueError('Синтаксична помилка, рядок %s: %s' % (ex.lineno, ex.msg))
+  lines, out, prev = src.splitlines(), {}, 0
+  for i, nd in enumerate(tree.body):
+    if not isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+      raise ValueError('Рядок %s: поза функціями можна лише коментарі. Додавайте код усередині наявних функцій.' % nd.lineno)
+    end = len(lines) if i == len(tree.body) - 1 else nd.end_lineno  # коментарі між функціями належать наступній (останній — хвіст)
+    out[nd.name] = '\n'.join(lines[prev:end]).strip('\n') + '\n'
+    prev = nd.end_lineno
+  return out
+
+
+def _api_key_code(b, op, key):
+  fns = _key_fns(key)
+  if not fns:
+    raise ValueError('Невідомий сайт або плеєр')
+  with _SITES_LOCK:
+    stale = any(f in CODE_STALE for f in fns)
+    if op == 'get':
+      return {'ok': True, 'key': key, 'src': _key_src(key), 'modified': any(f in CODE_OVR for f in fns), 'stale': stale}
+    if op == 'save':
+      src = str(b.get('src') or '').replace('\r\n', '\n')
+      if len(src) > 400000:
+        raise ValueError('Код завеликий')
+      parts = _split_funcs(src)
+      miss = [f for f in fns if f not in parts]
+      if miss:
+        raise ValueError('Не можна видаляти функції: %s' % ', '.join(miss))
+      extra = [f for f in parts if f not in fns]
+      if extra:
+        raise ValueError('Невідома функція «%s» — додавати нові функції не можна' % extra[0])
+      prev = {f: CODE_OVR.get(f) for f in fns}
+      done = []
+      try:
+        for f in fns:
+          want = parts[f]
+          if want.strip() == _eff_src(f).strip():
+            continue
+          if want.strip() == code_default_src(f).strip():
+            api_site_code({'op': 'reset', 'fn': f})
+          else:
+            code_apply(f, want)
+            CODE_OVR[f] = want
+            CODE_BASE[f] = _code_hash(f)
+            CODE_STALE.pop(f, None)
+          done.append(f)
+      except Exception:
+        for f in done:  # відкочуємо вже застосовані, щоб код не лишився наполовину зміненим
+          try:
+            if prev[f]:
+              code_apply(f, prev[f])
+              CODE_OVR[f] = prev[f]
+            else:
+              api_site_code({'op': 'reset', 'fn': f})
+          except Exception:
+            pass
+        raise
+      for f in fns:
+        CODE_STALE.pop(f, None)
+      _code_save()
+      return {'ok': True, 'view': api_sites(), 'src': _key_src(key), 'modified': any(f in CODE_OVR for f in fns), 'stale': False}
+    if op == 'reset':
+      for f in fns:
+        api_site_code({'op': 'reset', 'fn': f})
+      return {'ok': True, 'view': api_sites(), 'src': _key_src(key), 'modified': False, 'stale': False}
+    if op == 'keepmine':
+      for f in fns:
+        if f in CODE_STALE:
+          api_site_code({'op': 'keepmine', 'fn': f})
+      return {'ok': True, 'view': api_sites(), 'src': _key_src(key), 'modified': True, 'stale': False}
+    if op == 'dropmine':
+      for f in fns:
+        CODE_STALE.pop(f, None)
+      _code_save()
+      return {'ok': True, 'view': api_sites(), 'src': _key_src(key), 'modified': any(f in CODE_OVR for f in fns), 'stale': False}
+  raise ValueError('Невідома дія')
+
+
 def api_site_code(b):
   op, fn = str(b.get('op') or ''), str(b.get('fn') or '')
+  if b.get('key') and not fn:
+    return _api_key_code(b, op, str(b['key']))
   if fn.startswith('custom:'):
     cid = fn[7:]
     with _SITES_LOCK:
@@ -14247,7 +14428,7 @@ body.pl{overflow:hidden!important}
 .stx-sum{flex:1;min-width:220px}.stx-sum b{display:block;font-size:16px}.stx-sum span{font-size:12px;color:var(--mu);line-height:1.4}
 .stx-all.busy .i,.stx-ib.busy .i{animation:spin 1s linear infinite}
 .stx-sched{margin:8px 16px;background:var(--s1,#171923);border-radius:16px;overflow:hidden}
-.stx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));gap:12px;margin:12px 16px;align-items:start}
+.stx-grid{display:grid;grid-template-columns:1fr;gap:12px;margin:12px auto;padding:0 16px;max-width:760px;align-items:start}
 .stx-card{background:var(--s1,#171923);border-radius:16px;overflow:hidden;border:1px solid transparent;transition:border-color .25s}
 .stx-card.stx-err{border-color:rgba(255,107,107,.45)}.stx-card.stx-warn{border-color:rgba(255,193,94,.4)}
 .stx-hd{display:flex;align-items:center;gap:12px;padding:14px 16px}
@@ -16383,7 +16564,7 @@ function render() {
   }
   const html = (pages[r.name] || homeHTML)();
   const keepY = (!ENTER && S.lastRender === rkey) ? window.scrollY : -1;  // та сама сторінка перемальовується (напр. «Пам'ять» під час збереження) — не стрибаємо вгору
-  if (!ENTER && S.lastRender === rkey && (r.name === 'detail' || r.name === 'home' || r.name === 'group' || r.name === 'new' || r.name === 'search') && root.firstChild) { try { morphInto(root, html); } catch (e) { root.innerHTML = html; } }
+  if (!ENTER && S.lastRender === rkey && (r.name === 'detail' || r.name === 'home' || r.name === 'group' || r.name === 'new' || r.name === 'search' || r.name === 'sites') && root.firstChild) { try { morphInto(root, html); } catch (e) { root.innerHTML = html; } }
   else root.innerHTML = html;
   descFit(); setTimeout(thScan, 400);
   if (keepY > 0 && Math.abs(window.scrollY - keepY) > 1) window.scrollTo(0, keepY);
@@ -16935,7 +17116,7 @@ function stxSiteCard(s) {
       <div class="stx-row"><div class="stx-rt"><b>${custom ? 'Керування сайтом' : 'Видалення'}</b><span>${custom ? 'Назва, адреси, значок і режим задаються в коді (блок SITE) — кнопка «Код» вище' : 'Сайт зникне зі списків; повернути його можна кнопкою «Повернути типовий»'}</span></div>
         <button class="btn sm dng" data-act="stxdel" data-id="${s.id}">${ico('trash')} Видалити</button></div>
       <div class="stx-pt">Плеєри на сайті</div>
-      ${pls.length ? pls.map(pk => { const p = d.players[pk]; return `<div class="stx-row stx-pl"><div class="stx-rt"><b>${esc(p.name)}${p.modified ? ' <em class="stx-mod">змінений</em>' : ''}${p.stale ? ' <em class="stx-mod">оновлено</em>' : ''}</b><span>${p.sample ? 'Є зразок для перевірки' : 'Ще не відкривали серію з ним'}</span></div>${stxIcoBtn('stxcode', 'player:' + pk, 'code', 'Код плеєра')}${stxSw('player:' + pk, 'auto', p.auto, 'Регулярна перевірка: ' + p.name)}${stxChip('player:' + pk)}</div>`; }).join('') : '<div class="stx-row dis"><div class="stx-rt"><span>Плеєрів поки не виявлено — вони з\'являться після відкриття серії</span></div></div>'}
+      ${pls.length ? pls.map(pk => { const p = d.players[pk]; return `<div class="stx-row stx-pl"><div class="stx-rt"><b>${esc(p.name)}${p.modified ? ' <em class="stx-mod">змінений</em>' : ''}${p.stale ? ' <em class="stx-mod">оновлено</em>' : ''}</b><span>${p.sample ? 'Зразок для перевірки є' : 'Зразок буде знайдено автоматично під час перевірки'}</span></div>${stxIcoBtn('stxcode', 'player:' + pk, 'code', 'Код плеєра')}${stxSw('player:' + pk, 'auto', p.auto, 'Регулярна перевірка: ' + p.name)}${stxChip('player:' + pk)}</div>`; }).join('') : '<div class="stx-row dis"><div class="stx-rt"><span>Плеєрів поки не виявлено — сайт знайде їх сам під час перевірки (кнопка ↻ на картці сайту)</span></div></div>'}
     </div></div></div></section>`;
 }
 function stxSheetHTML() {
@@ -16973,7 +17154,7 @@ function stxHTML() {
       <div class="stx-row"><div class="stx-rt"><b>Сповіщати про збій</b><span>Повідомлення, коли щось, що ви стежите, перестало працювати</span></div>${stxSw('', 'notify', d.chk.notify, 'Сповіщати про збій')}</div>
     </div>
     <div class="stx-grid">${d.sites.map(stxSiteCard).join('')}</div>
-    <p class="stx-note">Стан плеєра спільний для всіх сайтів, де він є. Плеєр перевіряється на останньому вдалому прикладі з вашого перегляду, тому без відкритих серій статус буде «Не перевірено».</p>
+    <p class="stx-note">Плеєри в кожного сайту свої — зі своїм станом і перевіркою. Зразок для перевірки сайт знаходить сам (пошук → аніме → серія), тож відкривати серії не потрібно. Код плеєра одного типу спільний для сайтів, які його використовують.</p>
   </div>${stxSheetHTML()}${stxEdHTML()}${stxDlgHTML()}`;
 }
 async function stxLoad() {
@@ -17074,27 +17255,26 @@ function stxEdUnits(key) {
 }
 function stxEdHTML() {
   const E = S.stx.ed; if (!E) return '';
-  const units = stxEdUnits(E.key), cur = units.find(u => u.fn === E.fn) || {};
+  const units = stxEdUnits(E.key);
   const dirty = E.edit && stxEdVal() !== E.src;
   const errs = stxEdKeys(E.key).map(k => ({k, o: stxGet(k)})).filter(x => x.o && (x.o.state === 'err' || x.o.state === 'warn') && (x.o.detail || x.o.msg));
   const lines = (E.src || '').replace(/\n$/, '').split('\n');
   const body = E.loading ? '<div class="stx-load">Завантажуємо код…</div>' : E.edit
-    ? `<textarea id="stxta" class="stx-ta" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" wrap="off" aria-label="Код функції ${esc(E.fn)}">${esc(E.draft != null ? E.draft : E.src)}</textarea>`
-    : `<pre class="stx-code" tabindex="0" aria-label="Код функції ${esc(E.fn)}">${lines.map((l, i) => `<span class="stx-l${/^\s*#/.test(l) ? ' stx-cm' : ''}"><i>${i + 1}</i>${esc(l) || ' '}</span>`).join('')}</pre>`;
+    ? `<textarea id="stxta" class="stx-ta" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" wrap="off" aria-label="Код: ${esc(stxEdTitle(E.key))}">${esc(E.draft != null ? E.draft : E.src)}</textarea>`
+    : `<pre class="stx-code" tabindex="0" aria-label="Код: ${esc(stxEdTitle(E.key))}">${lines.map((l, i) => `<span class="stx-l${/^\s*#/.test(l) ? ' stx-cm' : ''}"><i>${i + 1}</i>${esc(l) || ' '}</span>`).join('')}</pre>`;
   const errHtml = errs.length ? `<details class="stx-erp"${E.errOpen ? ' open' : ''} data-ek="1"><summary>Остання помилка${errs.length > 1 ? ' (' + errs.length + ')' : ''}</summary>${errs.map(x => {
-    const rel = (x.o.detail || '').includes(E.fn) || (x.o.detail || '').includes('override:' + E.fn);
-    return `<div class="stx-eri"><div class="stx-eh"><b>${esc(stxTitle(x.k))}${rel ? ' <em class="stx-mod">стосується цієї функції</em>' : ''}</b><button class="btn sm" data-act="stxcopy" data-k="${esc(x.k)}">${ico('copy')} Копіювати</button></div><pre class="stx-pre">${esc((x.o.msg ? x.o.msg + '\n\n' : '') + (x.o.detail || ''))}</pre></div>`;
+    const rel = units.some(u => (x.o.detail || '').includes(u.fn) || (x.o.detail || '').includes('override:' + u.fn));
+    return `<div class="stx-eri"><div class="stx-eh"><b>${esc(stxTitle(x.k))}${rel ? ' <em class="stx-mod">стосується цього коду</em>' : ''}</b><button class="btn sm" data-act="stxcopy" data-k="${esc(x.k)}">${ico('copy')} Копіювати</button></div><pre class="stx-pre">${esc((x.o.msg ? x.o.msg + '\n\n' : '') + (x.o.detail || ''))}</pre></div>`;
   }).join('')}</details>` : '';
   const ko = S.stx.data.sites.find(x => x.id === E.key.split(':')[1]) || S.stx.data.players[E.key.split(':')[1]] || {}, isCust = ko.kind === 'custom';
   const kind = isCust ? 'custom' : ko.modified ? 'modified' : 'default';
   return `<div class="stx-ov stx-edo" data-act="stxedx"><div class="stx-ed" role="dialog" aria-modal="true" aria-label="Код: ${esc(stxEdTitle(E.key))}" data-stop="1">
-    <div class="stx-sh-hd"><div><b>${esc(stxEdTitle(E.key))} · код</b><span><span class="stx-kind ${kind}">${STX_KIND[kind]}</span>${isCust ? '' : ` <code>${esc(E.fn)}</code>`}${E.edit ? ' · <b class="stx-ing">редагування</b>' : ''}</span></div><button class="stx-ib" data-act="stxedx" aria-label="Закрити">${ico('close')}</button></div>
-    <div class="stx-uc" role="tablist">${units.map(u => `<button class="stx-u${u.fn === E.fn ? ' on' : ''}${u.mod ? ' mod' : ''}" role="tab" aria-selected="${u.fn === E.fn}" data-act="stxunit" data-fn="${esc(u.fn)}">${esc(u.title)}${u.mod ? '<i></i>' : ''}</button>`).join('')}</div>
+    <div class="stx-sh-hd"><div><b>${esc(stxEdTitle(E.key))} · код</b><span><span class="stx-kind ${kind}">${STX_KIND[kind]}</span>${isCust ? '' : ` · ${units.length} ${units.length === 1 ? 'функція' : 'функцій'}`}${E.edit ? ' · <b class="stx-ing">редагування</b>' : ''}</span></div><button class="stx-ib" data-act="stxedx" aria-label="Закрити">${ico('close')}</button></div>
     <div class="stx-tb">${E.edit
       ? `<button class="btn pri" data-act="stxsave">${ico('check')} Зберегти</button><button class="btn" data-act="stxcancel">Скасувати</button>`
       : `<button class="btn" data-act="stxedit" ${E.loading ? 'disabled' : ''}>${ico('edit')} Редагувати</button>`}
       <button class="btn" data-act="stxcopycode" ${E.loading ? 'disabled' : ''}>${ico('copy')} Копіювати код</button>
-      ${cur.mod || isCust ? `<button class="btn dng" data-act="stxreset">${ico('refresh')} ${isCust ? 'Повернути шаблон' : 'Скинути до типового'}</button>` : ''}</div>
+      ${units.some(u => u.mod) || isCust ? `<button class="btn dng" data-act="stxreset">${ico('refresh')} ${isCust ? 'Повернути шаблон' : 'Скинути до типового'}</button>` : ''}</div>
     ${E.stale ? `<div class="stx-stale" role="status"><b>Типовий код оновився разом із програмою</b><span>Нова версія вже діє. Ваша стара правка відкладена, щоб не затіняти виправлення. Показано нову типову версію.</span><div class="stx-act"><button class="btn sm" data-act="stxkeep">${ico('refresh')} Повернути мою правку</button><button class="btn sm dng" data-act="stxdrop">${ico('trash')} Відкинути мою</button></div></div>` : ''}
     ${E.err ? `<div class="stx-eerr" role="alert">${esc(E.err)}</div>` : ''}
     ${dirty ? '<div class="stx-dirty">Є незбережені зміни</div>' : ''}
@@ -17112,9 +17292,10 @@ function stxEdRestore(k) {
   t.scrollTop = k.y; t.scrollLeft = k.x;
   if (k.f) { try { t.focus({preventScroll: true}); t.setSelectionRange(k.s, k.e); } catch (e) {} }
 }
+const stxEdBody = (E, o) => E.fn.startsWith('custom:') ? {...o, fn: E.fn} : {...o, key: E.key};  // власний сайт — один файл, типовий — усі функції сайту разом
 async function stxEdLoad(fn) {
   const E = S.stx.ed; E.fn = fn; E.loading = true; E.edit = false; E.draft = null; E.err = ''; stxPaint();
-  try { const r = await api('/api/site_code', {op: 'get', fn}); if (S.stx.ed !== E || E.fn !== fn) return; E.src = r.src; E.stale = !!r.stale; E.loading = false; }
+  try { const r = await api('/api/site_code', stxEdBody(E, {op: 'get'})); if (S.stx.ed !== E || E.fn !== fn) return; E.src = r.src; E.stale = !!r.stale; E.loading = false; }
   catch (e) { E.loading = false; E.src = ''; E.err = 'Не вдалося завантажити код: ' + (e.message || e); }
   stxPaint();
 }
@@ -19118,8 +19299,8 @@ const A = {
   },
   async stxdel(el) {
     const id = el.dataset.id, s = S.stx.data.sites.find(x => x.id === id); if (!s) return;
-    const msg = s.kind === 'custom' ? 'Видалити власний сайт «' + s.name + '» разом з його кодом? Це незворотно.' : 'Видалити типовий сайт «' + s.name + '»? Його можна буде повернути кнопкою «Повернути типовий». Аніме з цього сайту в бібліотеці лишаться.';
-    if (!confirm(msg)) return;
+    const msg = s.kind === 'custom' ? '«' + s.name + '» буде видалено разом із його кодом. Це незворотно.' : '«' + s.name + '» зникне зі списків, але його можна буде повернути кнопкою «Повернути типовий». Аніме з цього сайту в бібліотеці лишаться.';
+    if (!(await askConfirm(s.kind === 'custom' ? 'Видалити власний сайт?' : 'Видалити типовий сайт?', msg, 'Видалити', true))) return;
     try { const r = await api('/api/site_manage', {op: 'delete', id}); S.stx.data = r.view; sitesRefresh(); toast('Видалено', false); stxPaint(true); }
     catch (e) { toast(e.message || String(e), true); }
   },
@@ -19138,23 +19319,18 @@ const A = {
     S.stx.ed = {key, fn: u[0].fn, src: '', edit: false, draft: null, loading: true, err: ''};
     stxEdLoad(u[0].fn);
   },
-  stxedx(el, ev) {
+  async stxedx(el, ev) {
     if (ev && ev.target && ev.target.closest && ev.target.closest('[data-stop]') && !ev.target.closest('button[data-act="stxedx"]')) return;
-    if (stxEdDirty() && !confirm('Є незбережені зміни. Закрити без збереження?')) return;
+    if (stxEdDirty() && !(await askConfirm('Закрити без збереження?', 'Є незбережені зміни коду — вони зникнуть.', 'Закрити', true))) return;
     S.stx.ed = null; stxPaint();
   },
-  stxunit(el) {
-    const E = S.stx.ed; if (!E || el.dataset.fn === E.fn) return;
-    if (stxEdDirty() && !confirm('Є незбережені зміни. Перейти без збереження?')) return;
-    stxEdLoad(el.dataset.fn);
-  },
   stxedit() { const E = S.stx.ed; if (!E || E.loading) return; E.edit = true; E.draft = E.src; E.err = ''; stxPaint(); setTimeout(() => { const t = $('#stxta'); if (t) t.focus({preventScroll: true}); }, 30); },
-  stxcancel() { const E = S.stx.ed; if (!E) return; if (stxEdDirty() && !confirm('Відкинути зміни?')) return; E.edit = false; E.draft = null; E.err = ''; stxPaint(); },
+  async stxcancel() { const E = S.stx.ed; if (!E) return; if (stxEdDirty() && !(await askConfirm('Відкинути зміни?', 'Незбережені зміни коду зникнуть.', 'Відкинути', true))) return; E.edit = false; E.draft = null; E.err = ''; stxPaint(); },
   async stxsave() {
     const E = S.stx.ed; if (!E || !E.edit) return;
     const val = stxEdVal(), fn = E.fn;
     try {
-      const r = await api('/api/site_code', {op: 'save', fn, src: val});
+      const r = await api('/api/site_code', stxEdBody(E, {op: 'save', src: val}));
       if (S.stx.ed !== E) return;
       S.stx.data = r.view; E.src = val.endsWith('\n') ? val : val + '\n'; E.edit = false; E.draft = null; E.err = ''; sitesRefresh();
       toast(r.modified ? 'Збережено — код змінено. Перевіряю…' : 'Збережено (збігається з типовим)', false);
@@ -19163,24 +19339,24 @@ const A = {
     } catch (e) { E.err = e.message || String(e); E.draft = val; stxPaint(); setTimeout(() => stxEdGoLine(E.err), 40); }
   },
   async stxkeep() {
-    const E = S.stx.ed; if (!E || !confirm('Повернути вашу стару правку поверх нової типової версії? Виправлення в новій версії цієї функції перестануть діяти.')) return;
-    try { const r = await api('/api/site_code', {op: 'keepmine', fn: E.fn}); S.stx.data = r.view; E.src = r.src; E.stale = false; toast('Вашу правку повернуто', false); stxPaint(); }
+    const E = S.stx.ed; if (!E || !(await askConfirm('Повернути вашу стару правку?', 'Вона знову ляже поверх нової типової версії — виправлення в новій версії цього коду перестануть діяти.', 'Повернути', false))) return;
+    try { const r = await api('/api/site_code', stxEdBody(E, {op: 'keepmine'})); S.stx.data = r.view; E.src = r.src; E.stale = false; toast('Вашу правку повернуто', false); stxPaint(); }
     catch (e) { E.err = e.message || String(e); stxPaint(); }
   },
   async stxdrop() {
     const E = S.stx.ed; if (!E) return;
-    try { const r = await api('/api/site_code', {op: 'dropmine', fn: E.fn}); S.stx.data = r.view; E.src = r.src; E.stale = false; toast('Стару правку відкинуто', false); stxPaint(); }
+    try { const r = await api('/api/site_code', stxEdBody(E, {op: 'dropmine'})); S.stx.data = r.view; E.src = r.src; E.stale = false; toast('Стару правку відкинуто', false); stxPaint(); }
     catch (e) { E.err = e.message || String(e); stxPaint(); }
   },
   async stxreset() {
-    const E = S.stx.ed; if (!E || !confirm('Повернути цю функцію до типового коду? Ваші зміни буде втрачено.')) return;
-    try { const r = await api('/api/site_code', {op: 'reset', fn: E.fn}); S.stx.data = r.view; E.src = r.src; E.edit = false; E.draft = null; E.err = ''; toast('Скинуто до типового', false); sitesRefresh(); stxPaint(); }
+    const E = S.stx.ed; if (!E || !(await askConfirm('Повернути код до типового?', 'Ваші зміни цього коду буде втрачено.', 'Повернути', true))) return;
+    try { const r = await api('/api/site_code', stxEdBody(E, {op: 'reset'})); S.stx.data = r.view; E.src = r.src; E.edit = false; E.draft = null; E.err = ''; toast('Скинуто до типового', false); sitesRefresh(); stxPaint(); }
     catch (e) { E.err = e.message || String(e); stxPaint(); }
   },
   async stxrstall(el) {
     const key = el.dataset.k, mods = stxEdUnits(key).filter(u => u.mod);
-    if (!mods.length || !confirm('Скинути всі ваші зміни коду для «' + stxEdTitle(key) + '» (' + mods.length + ')?')) return;
-    try { for (const u of mods) { const r = await api('/api/site_code', {op: 'reset', fn: u.fn}); S.stx.data = r.view; } toast('Скинуто до типового', false); stxPaint(); }
+    if (!mods.length || !(await askConfirm('Скинути зміни коду?', '«' + stxEdTitle(key) + '»: усі ваші зміни коду (' + mods.length + ') буде втрачено.', 'Скинути', true))) return;
+    try { const r = await api('/api/site_code', {op: 'reset', key}); S.stx.data = r.view; toast('Скинуто до типового', false); sitesRefresh(); stxPaint(); }
     catch (e) { toast(e.message || String(e), true); }
   },
   async stxcopycode() { const E = S.stx.ed; if (!E) return; toast((await copyText(E.edit ? stxEdVal() : E.src)) ? 'Код скопійовано' : 'Не вдалося скопіювати', false); },
@@ -21876,8 +22052,8 @@ function rcLayout() {
   document.documentElement.style.setProperty('--tabh', Math.round(h) + 'px');
 }
 function rcStart(pid, auto) {
-  const p = peerOf(pid); RC.pid = pid; RC.name = p ? p.name : 'пристрій'; RC.t0 = Date.now(); RC.miss = 0; RC.st = null; RC.drag = RC.vdrag = false; RC.seen = false; RC.auto = !!auto; RC.min = false; RC.idle = false; RC.lost = false;
-  const el = $('#rcbar'); rcLayout(); el.classList.remove('hide', 'min'); dockLayout();
+  const p = peerOf(pid); RC.pid = pid; RC.name = p ? p.name : 'пристрій'; RC.t0 = Date.now(); RC.miss = 0; RC.st = null; RC.drag = RC.vdrag = false; RC.seen = false; RC.auto = !!auto; if (!auto) RC.minPref = false; RC.min = !!(auto && RC.minPref); RC.idle = false; RC.lost = false;  // автозапуск після короткого обриву зв'язку не розгортає згорнуту кнопку
+  const el = $('#rcbar'); rcLayout(); el.classList.remove('hide'); el.classList.toggle('min', RC.min); dockLayout();
   document.body.classList.add('rcon');
   if (route().name === 'remote') { el.innerHTML = ''; renderRm(); return; }
   rcBarFill();
@@ -21906,8 +22082,8 @@ function rcAct(b) {
   if (b.dataset.rc === 'exp') { location.hash = '#/remote'; return; }
   const a = b.dataset.rc, wasPaused = !!(RC.st && RC.st.paused);
   rcOpt(a);
-  if (a === 'min') { RC.min = true; $('#rcbar').classList.add('min'); dockLayout(); setTimeout(rcRefresh, 30); }
-  else if (a === 'open') { RC.min = false; $('#rcbar').classList.remove('min'); dockLayout(); setTimeout(rcRefresh, 30); }
+  if (a === 'min') { RC.min = RC.minPref = true; $('#rcbar').classList.add('min'); dockLayout(); setTimeout(rcRefresh, 30); }
+  else if (a === 'open') { RC.min = RC.minPref = false; $('#rcbar').classList.remove('min'); dockLayout(); setTimeout(rcRefresh, 30); }
   else if (a === 'stop') { rcCmd('close'); rcStop(); }
   else if (a === 'pp') rcCmd(wasPaused ? 'play' : 'pause');
   else if (a === 'prev') rcCmd('prev'); else if (a === 'next') rcCmd('next');
