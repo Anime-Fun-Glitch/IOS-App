@@ -3031,9 +3031,31 @@ def _alloha_links(iframe_url, referer):
 
 
 
+def custom_player(iframe, referer):
+  """Функція player(url, referer) у коді власного сайту: розбір його плеєра за хостом (links, headers, skips[, thumbnail]). Нема — None."""
+  host = _host_of(iframe)
+  for cid, cs in list(CUSTOM_SITES.items()):
+    f = (CUSTOM_NS.get(cid) or {}).get('player')
+    if not callable(f) or site_cfg(cid).get('off') or site_cfg(cid).get('deleted'):
+      continue
+    if not any(h and (host == h or host.endswith('.' + h)) for h in cs.get('hosts') or []):
+      continue
+    r = f(iframe, referer)
+    if isinstance(r, dict):
+      r = (r, {'Referer': referer}, {})
+    if not isinstance(r, (tuple, list)) or not r or not isinstance(r[0], dict) or not r[0]:
+      raise RuntimeError('player() сайту «%s» має повертати (links, headers, skips): links — {"720p": "https://….mp4"}' % cs['name'])
+    r = list(r) + [{'Referer': referer}, {}, None][len(r) - 1:]
+    return (r[0], r[1] or {}, r[2] or {}, r[3] if len(r) > 3 else None)
+  return None
+
+
 def player_links(name, iframe, referer):
   """Вибір розбору за плеєром (назва або хост iframe). Щоб додати новий плеєр — допишіть гілку сюди."""
   nl, host = (name or '').lower(), _host_of(iframe)
+  cp = custom_player(iframe, referer)
+  if cp is not None:  # власний сайт сам розбирає свій плеєр (функція player() у його коді)
+    return cp
   if 'kodik' in nl or 'kodik' in host:
     return 'kodik'
   if 'cvh' in nl or 'cdnvideohub' in host or 'cvh' in iframe.lower():
@@ -4433,6 +4455,24 @@ def site_on(sid, what):
   return site_cfg(sid).get(what, True) is not False
 
 
+def bound_sites():
+  """Власні сайти, прив'язані до одного аніме (SITE scope 'anime'): [(id, {'names': […], 'url': …})]. Вимкнені/видалені не рахуються."""
+  out = []
+  for cid, cs in list(CUSTOM_SITES.items()):
+    an = cs.get('anime')
+    if cs.get('scope') != 'anime' or not isinstance(an, dict) or not an.get('url') or not an.get('names'):
+      continue
+    c = site_cfg(cid)
+    if c.get('off') or c.get('deleted'):
+      continue
+    out.append((cid, an))
+  return out
+
+
+def _bound_hit(an, *names):
+  return _keys_match(title_keys(*names), title_keys(*an['names']), weak=False)
+
+
 def sites_active(what):
   return [s for s in _site_order() if site_on(s, what) and (what != 'news' or s in BROWSERS) and (what != 'search' or s in SEARCHERS)]
 
@@ -4779,6 +4819,134 @@ def _site_what(sid):
   return ', '.join(w)
 
 
+def _default_hosts(sid):
+  return list(next((k for i, _n, k in SITES if i == sid), ()))
+
+
+_DEF_ICON_TITLES = {'animevost': {'a': 'Лисиця', 'b': 'Знак'}, 'aniliberty': {'red': 'Червоний', 'purple': 'Фіолетовий'}, 'yummyani': {'a': 'Логотип'}, 'animru': {'a': 'Логотип'}}
+_DEF_ICON = {'yummyani': ('Y', '#ff5d8f', '#ff8f5d'), 'aniliberty': ('AL', '#5b8cff', '#8f5bff'), 'animru': ('A', '#17c3a3', '#2f8fd8'), 'animevost': ('V', '#f5a524', '#e5484d')}
+SITES_BASE = [tuple(x) for x in SITES]
+SITE_NAMES_BASE = dict(SITE_NAMES)
+_SO_SIG = [None]
+
+
+def site_over(sid):
+  return (SETTINGS.get('site_over') or {}).get(sid)
+
+
+def site_over_apply():
+  """Застосовує правки блоку SITE типових сайтів (назва, адреси) до списків програми."""
+  ov = SETTINGS.get('site_over') or {}
+  sig = json.dumps(ov, sort_keys=True, ensure_ascii=False)
+  if sig == _SO_SIG[0]:
+    return
+  _SO_SIG[0] = sig
+  SITES[:] = [(sid, (ov.get(sid) or {}).get('name') or nm, tuple((ov.get(sid) or {}).get('hosts') or keys)) for sid, nm, keys in SITES_BASE]
+  for sid, nm in SITE_NAMES_BASE.items():
+    SITE_NAMES[sid] = (ov.get(sid) or {}).get('name') or nm
+
+
+def site_dict_base(sid):
+  """Типовий SITE сайту — як його задає програма."""
+  t, c1, c2 = _DEF_ICON.get(sid, (sid[:1].upper(), None, None))
+  logos = [{'id': k, 'title': _DEF_ICON_TITLES.get(sid, {}).get(k, k), 'builtin': True} for k in (LOGOS.get(sid) or {})]
+  ic = {'text': t, 'color': c1, 'color2': c2, 'logos': logos, 'default': logos[0]['id'] if logos else 'letter'}
+  return {'name': SITE_NAMES_BASE.get(sid, sid), 'hosts': list(next((k for i, _n, k in SITES_BASE if i == sid), ())), 'icon': ic}
+
+
+def site_dict_eff(sid):
+  return site_over(sid) or site_dict_base(sid)
+
+
+def site_head(sid):
+  """Блок SITE типового сайту — на самому початку його коду, редагується як і в власних сайтів."""
+  if sid not in SITE_DEFAULT:
+    return ''
+  d = site_dict_eff(sid)
+  ic = d['icon']
+  logos = ['               %s,' % repr({k: v for k, v in l.items() if k != 'builtin'}) for l in ic.get('logos') or []]
+  return '\n'.join([
+    '# ── Опис сайту. Тут задається все: назва, адреси, значок і логотипи. Змініть і натисніть «Зберегти» — застосується одразу.',
+    '# Логотипи: без svg/url/data — вбудований логотип програми (за id); свій: {\'id\': \'x\', \'title\': \'Назва\', \'svg\': \'<svg…>\'} (або \'url\' / \'data\').',
+    'SITE = {',
+    '    \'name\': %r,    # назва в списках' % d['name'],
+    '    \'hosts\': %r,    # ключові частини адреси, за якими програма впізнає посилання' % d['hosts'],
+    '    \'scope\': \'all\',    # пошук, новинки (де є каталог), бібліотека',
+    '    \'icon\': {\'text\': %r, \'color\': %r, \'color2\': %r,' % (ic.get('text'), ic.get('color'), ic.get('color2')),
+    '             \'logos\': [', *logos, '             ],',
+    '             \'default\': %r},    # який значок діє, поки користувач не обрав інший (\'letter\' — літера)' % ic.get('default'),
+    '}', ''])
+
+
+def _site_over_parse(sid, site):
+  if not isinstance(site, dict):
+    raise ValueError('SITE має бути словником {"name": …, "hosts": […], "icon": {…}}')
+  nm = str(site.get('name') or '').strip()[:40]
+  if not nm:
+    raise ValueError('У SITE порожня назва')
+  raw_h = site.get('hosts')
+  hosts = [str(x).strip().lower() for x in (raw_h.split() if isinstance(raw_h, str) else (raw_h or [])) if str(x).strip()][:8]
+  if not hosts:
+    raise ValueError("У SITE порожні 'hosts' — потрібна хоча б одна ключова частина адреси")
+  for osid, onm, keys in SITES_BASE:
+    over = (site_over(osid) or {}).get('hosts') or keys
+    if osid != sid and any(k in h or h in k for k in over for h in hosts):
+      raise ValueError('Адреса належить типовому сайту «%s»' % onm)
+  for oc, ov in CUSTOM_SITES.items():
+    if set(ov.get('hosts') or []) & set(hosts):
+      raise ValueError('Адреса вже використовується сайтом «%s»' % ov['name'])
+  base = site_dict_base(sid)['icon']
+  ic = site.get('icon') if isinstance(site.get('icon'), dict) else {}
+  ok = lambda c: isinstance(c, str) and re.match(r'^#[0-9a-fA-F]{3,8}$', c.strip())
+  out_ic = {'text': str(ic.get('text') or base['text']).strip()[:2] or base['text'],
+            'color': ic['color'].strip() if ok(ic.get('color')) else base['color'],
+            'color2': ic['color2'].strip() if ok(ic.get('color2')) else (ic['color'].strip() if ok(ic.get('color')) else base['color2'])}
+  logos, raw = [], ic.get('logos') if 'logos' in ic else base['logos']
+  if raw and not isinstance(raw, (list, tuple)):
+    raise ValueError("SITE['icon']['logos'] має бути списком словників")
+  for l in (raw or [])[:8]:
+    if isinstance(l, dict) and not (l.get('svg') or l.get('url') or l.get('data')) and l.get('id') in (LOGOS.get(sid) or {}):
+      it = {'id': l['id'], 'title': str(l.get('title') or l['id']).strip()[:24], 'builtin': True}
+    else:
+      it = _parse_logos([l])[0]
+    if any(x['id'] == it['id'] for x in logos):
+      raise ValueError('Логотип «%s»: id «%s» повторюється' % (it['title'], it['id']))
+    logos.append(it)
+  out_ic['logos'] = logos
+  d = str(ic.get('default') or '').strip()
+  out_ic['default'] = d if d == 'letter' or d in [l['id'] for l in logos] else (logos[0]['id'] if logos else 'letter')
+  return {'name': nm, 'hosts': hosts, 'icon': out_ic}
+
+
+def _site_over_set(sid, new):
+  """Зберігає правки SITE типового сайту (або знімає, якщо вони збігаються з типовими)."""
+  ov = dict(SETTINGS.get('site_over') or {})
+  if new is None or json.dumps(new, sort_keys=True) == json.dumps(site_dict_base(sid), sort_keys=True):
+    ov.pop(sid, None)
+  else:
+    ov[sid] = new
+  api_settings({'site_over': ov})
+  site_over_apply()
+
+
+def _site_block_split(src):
+  """Відділяє блок SITE = {…} на початку повного коду сайту: (словник SITE | None, решта коду)."""
+  import ast
+  try:
+    tree = ast.parse(src)
+  except SyntaxError as ex:
+    raise ValueError('Помилка в рядку %s: %s' % (ex.lineno, ex.msg))
+  for nd in tree.body:
+    if isinstance(nd, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'SITE' for t in nd.targets):
+      try:
+        site = ast.literal_eval(nd.value)
+      except Exception:
+        raise ValueError('SITE має складатися лише з рядків, чисел, списків і словників')
+      lines = src.split('\n')
+      return site, '\n'.join(lines[nd.end_lineno:]).lstrip('\n')
+  return None, src
+
+
 def api_sites():
   now = time.time()
   def st(k):
@@ -4791,8 +4959,9 @@ def api_sites():
     cfg = site_cfg(sid)
     has_s, has_n = sid in SEARCHERS, sid in BROWSERS
     out.append({'id': sid, 'name': SITE_NAMES.get(sid, sid), 'kind': 'custom' if cs else 'default', 'modified': False if cs else code_modified('site:' + sid),
-                'stale': False if cs else code_stale('site:' + sid), 'icon': (cs or {}).get('icon'),
-                'hosts': (cs or {}).get('hosts', []), 'scope': (cs or {}).get('scope', 'all'),
+                'stale': False if cs else code_stale('site:' + sid), 'icon': _icon_public(sid, (cs or {}).get('icon')),
+                'anime': (cs or {}).get('anime'),
+                'hosts': (cs or {}).get('hosts', []) if cs else _default_hosts(sid), 'scope': (cs or {}).get('scope', 'all'),
                 'units': [{'fn': 'custom:' + sid, 'title': 'Код сайту', 'mod': False}] if cs else [{'fn': f, 'title': t, 'mod': f in CODE_OVR, 'stale': f in CODE_STALE} for f, t in CODE_UNITS.get('site:' + sid, [])],
                 'search': {'on': site_on(sid, 'search'), 'st': st('site:%s:search' % sid)} if has_s else None,
                 'news': {'on': site_on(sid, 'news'), 'st': st('site:%s:news' % sid)} if has_n else None,
@@ -5021,11 +5190,20 @@ def _api_key_code(b, op, key):
         dg = code_source_diag()
         dbg_log('warn', 'код «%s» недоступний: немає вихідного тексту (%s). Діагностика: %s' % (key, ', '.join(miss), json.dumps(dg, ensure_ascii=False)[:900]))
         return {'ok': True, 'key': key, 'src': '', 'missing': miss, 'diag': dg, 'modified': False, 'stale': False}
-      return {'ok': True, 'key': key, 'src': _key_src(key), 'modified': any(f in CODE_OVR for f in fns), 'stale': stale}
+      sb = key.startswith('site:') and key[5:] in SITE_DEFAULT
+      return {'ok': True, 'key': key, 'src': (site_head(key[5:]) + '\n' + _key_src(key)) if sb else _key_src(key), 'site_block': sb,
+              'modified': any(f in CODE_OVR for f in fns) or (sb and bool(site_over(key[5:]))), 'stale': stale}
     if op == 'save':
       src = str(b.get('src') or '').replace('\r\n', '\n')
       if len(src) > 400000:
         raise ValueError('Код завеликий')
+      sb = key.startswith('site:') and key[5:] in SITE_DEFAULT
+      new_site = None
+      if sb:
+        site_raw, src = _site_block_split(src)
+        if site_raw is None:
+          raise ValueError('На початку коду має бути блок SITE = {…} — він керує назвою, адресами й значком сайту')
+        new_site = _site_over_parse(key[5:], site_raw)
       parts = _split_funcs(src)
       miss = [f for f in fns if f not in parts]
       if miss:
@@ -5062,11 +5240,16 @@ def _api_key_code(b, op, key):
       for f in fns:
         CODE_STALE.pop(f, None)
       _code_save()
-      return {'ok': True, 'view': api_sites(), 'src': _key_src(key), 'modified': any(f in CODE_OVR for f in fns), 'stale': False}
+      if sb:
+        _site_over_set(key[5:], new_site)
+      return {'ok': True, 'view': api_sites(), 'src': (site_head(key[5:]) + '\n' + _key_src(key)) if sb else _key_src(key), 'modified': any(f in CODE_OVR for f in fns) or (sb and bool(site_over(key[5:]))), 'stale': False}
     if op == 'reset':
       for f in fns:
         api_site_code({'op': 'reset', 'fn': f})
-      return {'ok': True, 'view': api_sites(), 'src': _key_src(key), 'modified': False, 'stale': False}
+      sb = key.startswith('site:') and key[5:] in SITE_DEFAULT
+      if sb:
+        _site_over_set(key[5:], None)
+      return {'ok': True, 'view': api_sites(), 'src': (site_head(key[5:]) + '\n' + _key_src(key)) if sb else _key_src(key), 'modified': False, 'stale': False}
     if op == 'keepmine':
       for f in fns:
         if f in CODE_STALE:
@@ -5093,7 +5276,7 @@ def api_site_code(b):
         return {'ok': True, 'fn': fn, 'src': CUSTOM_SITES[cid]['code'], 'modified': False, 'key': 'site:' + cid}
       if op in ('save', 'reset'):
         cs = CUSTOM_SITES[cid]
-        src = custom_template(cs['name'], cs.get('scope') or 'all', cs.get('hosts'), cs.get('icon')) if op == 'reset' else str(b.get('src') or '').replace('\r\n', '\n')
+        src = custom_template(cs['name'], cs.get('scope') or 'all', cs.get('hosts'), cs.get('icon'), cs.get('anime')) if op == 'reset' else str(b.get('src') or '').replace('\r\n', '\n')
         if len(src) > 400000:
           raise ValueError('Код завеликий')
         src = src if src.endswith('\n') else src + '\n'
@@ -5187,17 +5370,24 @@ def custom_icon(name):
   return {'text': (name.strip()[:1] or '?').upper(), 'color': c1, 'color2': c2}
 
 
-def custom_template(name, scope='all', hosts=None, icon=None):
+def custom_template(name, scope='all', hosts=None, icon=None, anime=None):
   site = {'name': name, 'hosts': list(hosts or []), 'scope': scope, 'icon': icon or custom_icon(name)}
   blk = ("# ── Опис сайту. Тут задається все: назва, адреси, режим, значок. Змініть і натисніть «Зберегти» — застосується одразу.\n"
          "SITE = {\n"
          "    'name': %r,    # назва в списках (замінює ту, що ви ввели при створенні)\n"
          "    'hosts': %r,    # адреси сайту, напр. ['example.com'] — за ними програма впізнає посилання\n"
-         "    'scope': %r,    # 'all' — пошук, новинки, бібліотека; 'link' — лише за посиланням\n"
+         "    'scope': %r,    # 'all' — пошук, новинки, бібліотека; 'link' — лише за посиланням; 'anime' — прив'язаний до одного аніме (див. 'anime' нижче)\n"
          "    'icon': %r,\n"
+         "    # Логотипи значка (необов'язково): кілька варіантів — вибір у блоці сайту; 'default' — який діє, поки користувач не обрав інший ('letter' — літера).\n"
+         "    # Кожен логотип — одне з: 'svg' (текст <svg…>), 'url' (https://…) або 'data' ('data:image/png;base64,…', до 150 КБ). Додайте в 'icon':\n"
+         "    #   'logos': [{'id': 'a', 'title': 'Основний', 'svg': '<svg …>'}, {'id': 'b', 'title': 'Темний', 'url': 'https://…/logo.png'}], 'default': 'a'\n"
+         "    # Свій плеєр: у коді нижче можна дописати player(url, referer) → ({'360p': 'https://….mp4', '720p': '…'}, {'Referer': '…'}, {}) — для відео цього сайту (за 'hosts').\n"
+         "    # Сайт для одного аніме: scope 'anime' — без фільтра в пошуку/новинках, одразу з'являється в картці цього аніме (назви — усі, за якими його впізнати):\n"
+         "    # 'anime': {'names': ['Ван-Пис', 'One Piece'], 'url': 'https://example.com/watch/…'},\n"
          "    # Власні вкладки на сторінці аніме (до 6). type: 'comments' — коментарі, 'cards' — картки аніме; fn — ваша функція нижче.\n"
          "    # 'tabs': [{'title': 'Коментарі', 'type': 'comments', 'fn': 'comments'}, {'title': 'Рекомендовані', 'type': 'cards', 'fn': 'recommended'}],\n"
-         "}  # icon: text — що написано на значку (1–2 символи), color і color2 — градієнт") % (site['name'], site['hosts'], site['scope'], site['icon'])
+         "%s}  # icon: text — що написано на значку (1–2 символи), color і color2 — градієнт") % (site['name'], site['hosts'], site['scope'], site['icon'],
+                                                                                  ("    'anime': %r,\n" % anime) if scope == 'anime' and anime else '')
   return CUSTOM_TEMPLATE.replace('@@SITE@@', blk)
 
 
@@ -5224,7 +5414,22 @@ def _custom_meta(cid, ns):
         raise ValueError('Адреса вже використовується сайтом «%s»' % ov['name'])
     out['hosts'] = hosts
   if 'scope' in site:
-    out['scope'] = 'all' if site.get('scope') == 'all' else 'link'
+    out['scope'] = site.get('scope') if site.get('scope') in ('all', 'anime') else 'link'
+  scope = out.get('scope') or (CUSTOM_SITES.get(cid) or {}).get('scope') or 'all'
+  if scope == 'anime':  # сайт прив'язаний до одного аніме: без фільтрів у пошуку/новинках, показується прямо на цьому аніме
+    an = site.get('anime')
+    if not isinstance(an, dict):
+      raise ValueError("Для scope 'anime' потрібен SITE['anime'] = {'names': ['Назва', 'Original'], 'url': 'https://…'}")
+    names = an.get('names') if isinstance(an.get('names'), (list, tuple)) else [an.get('title') or an.get('names')]
+    names = [str(x).strip()[:120] for x in names if x and str(x).strip()][:12]
+    url = str(an.get('url') or '').strip()
+    if not names:
+      raise ValueError("SITE['anime']['names'] — вкажіть хоча б одну назву аніме (укр., ориг. — усі, за якими його можна впізнати)")
+    if not re.match(r'^https?://', url):
+      raise ValueError("SITE['anime']['url'] — адреса сторінки аніме на цьому сайті (https://…)")
+    out['anime'] = {'names': names, 'url': url}
+  else:
+    out['anime'] = None
   tabs = []
   for t in (site.get('tabs') or []):
     if not isinstance(t, dict):
@@ -5247,7 +5452,88 @@ def _custom_meta(cid, ns):
     out['icon'] = {'text': str(ic.get('text') or base['text']).strip()[:2] or base['text'],
                    'color': ic['color'].strip() if ok(ic.get('color')) else base['color'],
                    'color2': ic['color2'].strip() if ok(ic.get('color2')) else (ic['color'].strip() if ok(ic.get('color')) else base['color2'])}
+    logos = _parse_logos(ic.get('logos'))
+    if logos:
+      out['icon']['logos'] = logos
+      dflt = str(ic.get('default') or '').strip()
+      out['icon']['default'] = dflt if dflt == 'letter' or dflt in [l['id'] for l in logos] else logos[0]['id']
   return out
+
+
+def _parse_logos(raw):
+  """SITE['icon']['logos']: [{'id':'a','title':'Назва','svg':'<svg…>'} | {'url':'https://…'} | {'data':'data:image/png;base64,…'}] → перевірений список."""
+  if not raw:
+    return []
+  if not isinstance(raw, (list, tuple)):
+    raise ValueError("SITE['icon']['logos'] має бути списком словників")
+  out = []
+  for i, l in enumerate(raw[:8]):
+    if not isinstance(l, dict):
+      raise ValueError("SITE['icon']['logos'][%d] має бути словником {'id', 'title', 'svg' | 'url' | 'data'}" % i)
+    lid = re.sub(r'[^A-Za-z0-9_]', '', str(l.get('id') or 'l%d' % (i + 1)))[:12] or 'l%d' % (i + 1)
+    if lid == 'letter' or any(x['id'] == lid for x in out):
+      raise ValueError("Логотип «%s»: id «%s» зайнятий (id мають бути різні, «letter» зарезервовано за літерним значком)" % (l.get('title') or i + 1, lid))
+    it = {'id': lid, 'title': str(l.get('title') or 'Логотип %d' % (i + 1)).strip()[:24]}
+    svg, url, data = l.get('svg'), l.get('url'), l.get('data')
+    if svg:
+      svg = re.sub(r'<script\b.*?</script\s*>', '', str(svg), flags=re.S | re.I)
+      if '<svg' not in svg.lower():
+        raise ValueError("Логотип «%s»: у 'svg' немає тегу <svg" % it['title'])
+      if len(svg) > 120000:
+        raise ValueError("Логотип «%s»: SVG завеликий (понад 120 КБ)" % it['title'])
+      it['svg'] = svg
+    elif url:
+      if not re.match(r'^https?://', str(url)) or len(str(url)) > 600:
+        raise ValueError("Логотип «%s»: 'url' має починатися з http(s)://" % it['title'])
+      it['url'] = str(url)
+    elif data:
+      if not re.match(r'^data:image/(png|jpeg|jpg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$', str(data)) or len(str(data)) > 200000:
+        raise ValueError("Логотип «%s»: 'data' має бути data:image/…;base64,… до 150 КБ" % it['title'])
+      it['data'] = str(data)
+    else:
+      raise ValueError("Логотип «%s»: потрібне одне з полів 'svg', 'url' або 'data'" % it['title'])
+    out.append(it)
+  return out
+
+
+def _logo_src(cid, l):
+  if l.get('builtin'):
+    return '/logo/%s/%s.svg' % (cid, l['id'])
+  if l.get('url'):
+    return '/img?u=' + quote(l['url'], safe='')
+  h = hashlib.md5((l.get('svg') or l.get('data') or '').encode()).hexdigest()[:8]
+  return '/logo/%s/%s.svg?v=%s' % (cid, l['id'], h)
+
+
+def _icon_public(cid, ic):
+  """Значок для клієнта: без важких SVG — лише адреси, за якими їх можна завантажити."""
+  if cid in SITE_DEFAULT and not isinstance(ic, dict) and site_over(cid):
+    ic = site_over(cid)['icon']   # правки значка типового сайту з його блоку SITE
+  if not isinstance(ic, dict):
+    return ic
+  out = {k: ic.get(k) for k in ('text', 'color', 'color2')}
+  if 'logos' in ic and cid in SITE_DEFAULT:
+    out['logos'] = [{'id': l['id'], 'title': l['title'], 'src': _logo_src(cid, l)} for l in ic['logos']]
+    out['default'] = ic.get('default') or 'letter'
+  elif ic.get('logos'):
+    out['logos'] = [{'id': l['id'], 'title': l['title'], 'src': _logo_src(cid, l)} for l in ic['logos']]
+    out['default'] = ic.get('default') or ic['logos'][0]['id']
+  return out
+
+
+def _custom_logo(cid, lid):
+  """Тіло й тип логотипу власного сайту для /logo/<сайт>/<id>.svg."""
+  ic = (CUSTOM_SITES.get(cid) or {}).get('icon') or ((site_over(cid) or {}).get('icon') if cid in SITE_DEFAULT else None) or {}
+  for l in ic.get('logos') or []:
+    if l['id'] != lid or l.get('builtin'):
+      continue
+    if l.get('svg'):
+      return l['svg'].encode('utf8'), 'image/svg+xml'
+    if l.get('data'):
+      m = re.match(r'^data:image/([a-z+]+);base64,(.+)$', l['data'])
+      if m:
+        return base64.b64decode(m.group(2)), 'image/' + ('svg+xml' if m.group(1) == 'svg+xml' else m.group(1))
+  return None
 
 
 def _custom_path():
@@ -5376,8 +5662,14 @@ def custom_fetch(cid, url):
 
 def sites_meta():
   """Усе, що клієнт має знати про набір сайтів (список для пошуку/новинок + позначки)."""
+  site_over_apply()
   custom_registry()  # видалення/повернення типових могло прийти з іншого пристрою разом із налаштуваннями
-  return [[sid, SITE_NAMES.get(sid, sid), (CUSTOM_SITES.get(sid) or {}).get('icon'), site_state(sid)] for sid in _site_order()]
+  return [[sid, SITE_NAMES.get(sid, sid), _icon_public(sid, (CUSTOM_SITES.get(sid) or {}).get('icon')), site_state(sid)] for sid in _site_order()]
+
+
+def sites_extra():
+  """Власні сайти поза пошуком/новинками (лише за посиланням або прив'язані до аніме): клієнту потрібні їхні назви, значки й стан."""
+  return [[cid, cs['name'], _icon_public(cid, cs.get('icon')), site_state(cid)] for cid, cs in CUSTOM_SITES.items() if cid not in SITE_IDS]
 
 
 def site_state(sid):
@@ -5454,7 +5746,7 @@ def api_site_manage(b):
         cs = CUSTOM_SITES[cid]
         if _lib_uses_site(cid):  # у бібліотеці лишились аніме з цього сайту — зберігаємо назву, адреси й значок
           g = dict(SETTINGS.get('site_gone') or {})
-          g[cid] = {'name': cs.get('name'), 'hosts': list(cs.get('hosts') or []), 'icon': cs.get('icon')}
+          g[cid] = {'name': cs.get('name'), 'hosts': list(cs.get('hosts') or []), 'icon': {k: (cs.get('icon') or {}).get(k) for k in ('text', 'color', 'color2')}}
           api_settings({'site_gone': g})
         CUSTOM_SITES.pop(cid, None)
         CUSTOM_NS.pop(cid, None)
@@ -5550,7 +5842,7 @@ def api_search_status(tid):
     done = True
   gsig = (len(allitems), tuple(_site_order()))
   if S_.get('gsig') != gsig:  # групування — дорога операція; рахуємо лише коли додались результати
-    S_['gsig'], S_['groups'] = gsig, group_results(allitems, _site_order())
+    S_['gsig'], S_['groups'] = gsig, _inject_bound(group_results(allitems, _site_order()))
   groups = S_['groups']
   if done and not S_.get('pre') and net_state()['state'] == 'wifi':  # перші два результати відкриються миттєво
     S_['pre'] = True
@@ -5559,6 +5851,17 @@ def api_search_status(tid):
   return {'done': done, 'q': S_['q'],
           'sites': {sid: {'name': SITE_NAMES.get(sid, sid), 'state': v['state'], 'n': len(v['items']), 'err': v['err']} for sid, v in S_['sites'].items()},
           'groups': groups}
+
+
+def _inject_bound(groups):
+  """Сайти, прив'язані до аніме, з'являються прямо в картці цього аніме в пошуку — без окремого фільтра."""
+  bs = bound_sites()
+  for g in groups if bs else []:
+    names = [g.get('title'), g.get('orig')] + [i.get('title') for i in g['items']]
+    for cid, an in bs:
+      if not any(i['site']['id'] == cid for i in g['items']) and _bound_hit(an, *names):
+        g['items'].append({'site': {'id': cid, 'name': SITE_NAMES.get(cid, cid)}, 'url': an['url'], 'title': an['names'][0], 'poster': None})
+  return groups
 
 
 def _query_variants(*names):
@@ -5635,6 +5938,9 @@ def _find_alternatives(e):
         with lock:
           found.append({'url': hit[0]['url'], 'title': hit[0]['title'], 'site': sid})
         return
+  for cid, an in bound_sites():  # сайти, прив'язані до цього аніме: пошук не потрібен — назва збігається, адреса відома
+    if cid != cur_site and cid not in have and _bound_hit(an, *names):
+      found.append({'url': an['url'], 'title': an['names'][0], 'site': cid})
   ths = [threading.Thread(target=run, args=(s,), daemon=True) for s in SITE_IDS if s != cur_site and s not in have and s in SEARCHERS and site_on(s, 'search')]
   for t in ths:
     t.start()
@@ -5974,8 +6280,15 @@ def api_browse(site, page=1, force=False):
       for u in [e.get('url')] + [s.get('url') for s in (e.get('sources') or [])]:
         if u:
           have.add(_slug_of(u))
-  return {'site': site, 'page': page, 'has_more': bool(more),
-          'items': [{**x, 'lib': _slug_of(x['url']) in have} for x in items]}
+  bs = bound_sites()
+  res = []
+  for x in items:
+    y = {**x, 'lib': _slug_of(x['url']) in have}
+    bd = [{'site': cid, 'url': an['url'], 'title': an['names'][0]} for cid, an in bs if cid != site and _bound_hit(an, x.get('title'), x.get('orig'))]
+    if bd:
+      y['bound'] = bd
+    res.append(y)
+  return {'site': site, 'page': page, 'has_more': bool(more), 'items': res}
 
 
 # ═════════════════════════ Бібліотека ═════════════════════════
@@ -9543,7 +9856,7 @@ SETTINGS = {'mobile_download': False, 'auto_skip': False, 'auto_skip_opening': T
             'auto_check': True, 'auto_check_hours': 3, 'blur_thumbs': False, 'logging': False, 'multitask': True, 'ios_player': False, 'ios_pl2': False, 'web_inapp': True, 'np_ep_cover': True, 'hide_psave': False, 'auto_arc': True, 'show_scrollbar': False,
             'bg_keep': True, 'bg_check': False, 'island': True, 'island_dl': True, 'island_check': False,
             'skip_mode': 'instant', 'vol_max': 100, 'own_vol': False, 'plain_wv': False, 'wv_reload': False, 'old_cards': False, 'pc_cursor': True, 'cursor_scale': 100, 'np_cover': 'ep', 'dub_fav': [], 'dub_prio': [], 'dub_seen': [], 'fx_style': 'blocks', 'pl_style': 'neon', 'pl_btns': 'both', 'pl_fx': True, 'dtap': True, 'dtap_pc': 'pip', 'xgest_pc': 'both', 'seek_step': 10, 'recent_min': 3, 'handoff': True, 'rc': True, 'rc_in': True, 'rc_out': True, 'dv2': False, 'dbg': False, 'dbg_remote': False, 'dbg_fab': False, 'xgest': 'both', 'client': {},
-            'site_order': ['aniliberty', 'yummyani', 'animevost', 'animru'], 'site_cfg': {}, 'site_chk': {}, 'site_gone': {}, 'view': {}}
+            'site_order': ['aniliberty', 'yummyani', 'animevost', 'animru'], 'site_cfg': {}, 'site_chk': {}, 'site_gone': {}, 'site_over': {}, 'view': {}}
 
 
 SETTINGS_DEF = __import__('copy').deepcopy(SETTINGS)
@@ -9650,6 +9963,7 @@ def api_settings(data=None):
   d['island_ok'] = bool(ISLAND_OK['v'])
   d['sites_meta'] = sites_meta()
   d['sites_gone'] = sites_gone()
+  d['sites_extra'] = sites_extra()
   return d
 
 
@@ -10450,6 +10764,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._hls(p)
       if p.startswith('/logo/'):
         _, _, sid, var = (p.split('/') + ['', ''])[:4]
+        cl = _custom_logo(sid, var.replace('.svg', '')) if sid in CUSTOM_SITES or sid in SITE_DEFAULT else None
+        if cl:
+          return self._bytes(cl[0], cl[1], extra={'Cache-Control': 'public, max-age=86400', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox"})
         svg = (LOGOS.get(sid) or {}).get(var.replace('.svg', ''))
         if not svg:
           return self._json({'error': 'not found'}, 404)
@@ -11664,14 +11981,14 @@ SYNC_LOCK = threading.RLock()
 SYNC = {'st': None, 'srv': None, 'srv_err': '', 'started': False, 'found': {}, 'pending': None, 'pair_out': None, 'gen': 0,
         'status': {}, 'inb': {}, 'wake': threading.Event(), 'scanning': 0.0, 'last_rescan': 0.0, 'pair_until': 0.0, 'last_scan': 0.0}
 SYNC_SETTINGS_KEYS = ['view', 'auto_skip', 'auto_skip_opening', 'auto_skip_ending', 'auto_next', 'auto_check', 'auto_check_hours', 'blur_thumbs',
-                      'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'auto_arc', 'skip_mode', 'vol_max', 'own_vol', 'recent_min', 'site_order', 'site_cfg', 'site_chk', 'site_gone', 'dub_fav', 'dub_prio', 'fx_style', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step',
+                      'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'auto_arc', 'skip_mode', 'vol_max', 'own_vol', 'recent_min', 'site_order', 'site_cfg', 'site_chk', 'site_gone', 'site_over', 'dub_fav', 'dub_prio', 'fx_style', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step',
                       # налаштування, яких немає на частині платформ, теж зберігаємо й передаємо — щоб при підключенні іншого пристрою вони відновились
                       'web_inapp', 'mobile_download', 'bg_keep', 'bg_check', 'island', 'island_dl', 'island_check', 'xgest', 'xgest_pc', 'pc_cursor', 'cursor_scale']
 SYNC_GROUPS = {'view': ['view', 'blur_thumbs'],
                'player': ['auto_skip', 'auto_skip_opening', 'auto_skip_ending', 'auto_next', 'skip_mode', 'vol_max', 'own_vol', 'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step'],
                'library': ['recent_min', 'auto_arc'],
                'auto': ['auto_check', 'auto_check_hours'],
-               'sites': ['site_order', 'site_cfg', 'site_chk', 'site_gone', 'dub_fav', 'dub_prio'],  # + власні сайти й правки коду (cx/…, co/…)
+               'sites': ['site_order', 'site_cfg', 'site_chk', 'site_gone', 'site_over', 'dub_fav', 'dub_prio'],  # + власні сайти й правки коду (cx/…, co/…)
                'device': ['web_inapp', 'mobile_download', 'bg_keep', 'bg_check', 'island', 'island_dl', 'island_check', 'xgest', 'xgest_pc', 'pc_cursor', 'cursor_scale'],
                'covers': []}  # covers — не налаштування, а власні обкладинки карток (передаються разом із прапорцями аніме)
 SYNC_GNAMES = list(SYNC_GROUPS)
@@ -12042,7 +12359,7 @@ def _sync_apply_sites(st, k, kind, name, v):
         return False
       if not isinstance(v, dict) or not re.match(r'^c_[a-z0-9]{1,20}$', name) or not str(v.get('code') or '').strip():
         return False
-      new = {'id': name, 'name': str(v.get('name') or name)[:40], 'hosts': _hosts_of(' '.join(v.get('hosts') or [])), 'scope': 'all' if v.get('scope') == 'all' else 'link',
+      new = {'id': name, 'name': str(v.get('name') or name)[:40], 'hosts': _hosts_of(' '.join(v.get('hosts') or [])), 'scope': v.get('scope') if v.get('scope') in ('all', 'anime') else 'link',
              'icon': v.get('icon') if isinstance(v.get('icon'), dict) else custom_icon(str(v.get('name') or '?')), 'code': str(v['code'])}
       if name in CUSTOM_SITES and _cx_val(CUSTOM_SITES[name]) == _cx_val(new):
         last[k] = _cx_hash(_cx_val(new))
@@ -14326,6 +14643,7 @@ def start():
   except Exception:
     pass
   custom_load()
+  site_over_apply()
   try:
     site_gone_prune()
   except Exception:
@@ -14701,6 +15019,7 @@ body.pl{overflow:hidden!important}
 .stx-edo{align-items:stretch;justify-content:center;padding:0}
 .stx-ed{width:100%;max-width:1100px;height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--s1,#171923);padding:14px 14px calc(12px + env(safe-area-inset-bottom,0px));gap:8px;overflow:auto;animation:stxu .22s cubic-bezier(.2,.8,.2,1)}
 @media (min-width:760px){.stx-edo{align-items:center;padding:3vh 0}.stx-ed{height:min(92vh,980px);border-radius:22px}}
+.stx-head{margin:0 0 8px;padding:10px 14px;border-radius:12px;background:#ffffff08;border:1px dashed #ffffff22;color:var(--mu);font:12px/1.55 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
 .stx-ed .stx-sh-hd{margin:0}.stx-ed .stx-sh-hd span{display:block;margin-top:3px}.stx-ed code{font:12px ui-monospace,Menlo,Consolas,monospace;background:#ffffff0f;padding:1px 6px;border-radius:6px;color:var(--fg,#e8e9ef)}
 .stx-ed .stx-sh-hd>div>span{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:5px}.stx-ed .stx-sh-hd>div>span .stx-kind{margin:0}
 .stx-ing{display:inline;color:#ffc15e;font-size:12px}
@@ -14764,7 +15083,20 @@ body.pl{overflow:hidden!important}
 .stx-deadc,.stx-offc{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-start;margin:10px 12px;padding:12px;border-radius:14px;background:rgba(255,90,100,.11);border:1px solid rgba(255,90,100,.4)}
 .stx-deadc>.i,.stx-offc>.i{width:20px;height:20px;flex:none;color:#ff6b78;margin-top:1px}.stx-deadc>div,.stx-offc>div{flex:1;min-width:180px}
 .stx-deadc b,.stx-offc b{display:block;font-size:14px;margin-bottom:3px}.stx-deadc span,.stx-offc span{display:block;font-size:12.5px;color:var(--mu);line-height:1.45}
-.stx-deadc .btn{margin-left:32px}.stx-offc{background:rgba(255,180,84,.09);border-color:rgba(255,180,84,.38)}.stx-offc>.i{color:#ffb454}
+.stx-deadc .btn{margin-left:32px}
+/* вимкнений сайт — крижано-синій вигляд (на відміну від червоного «не працює») */
+.stx-offc{background:linear-gradient(135deg,rgba(90,168,255,.14),rgba(90,168,255,.05));border-color:rgba(90,168,255,.45)}.stx-offc>.i{color:#6db3ff}
+.stx-card.stx-dis{background:linear-gradient(135deg,rgba(90,168,255,.09),transparent 55%),var(--s1,#171923);border-color:rgba(90,168,255,.5)}
+.stx-card.stx-dis .stx-hdb{opacity:.82;background:repeating-linear-gradient(135deg,rgba(90,168,255,.07) 0 10px,transparent 10px 20px)}
+.stx-card.stx-dis .stx-mk{position:relative;filter:grayscale(.9);box-shadow:0 0 0 2px #5aa8ff}
+.stx-card.stx-dis .stx-mk::after{content:'II';position:absolute;right:-6px;top:-6px;width:16px;height:16px;border-radius:50%;background:#4a98f0;color:#fff;font:800 9px/16px system-ui,sans-serif;text-align:center;letter-spacing:-1px}
+.card.soff .poster::before{background:linear-gradient(180deg,rgba(80,160,255,.28),rgba(20,50,130,.6))}
+.card.soff .poster::after{border-color:rgba(110,180,255,.95)}
+.card.sdead0.soff .poster::before{background:repeating-linear-gradient(135deg,transparent 0 9px,rgba(0,0,0,.2) 9px 18px),linear-gradient(180deg,rgba(18,48,120,.62),rgba(5,14,44,.86))}
+.card.soff .sdx{background:rgba(60,140,240,.9)}
+.site.sdd.sdo{box-shadow:0 0 0 2px #5aa8ff}
+.sdb.off{background:rgba(90,168,255,.11);border-color:rgba(90,168,255,.42)}.sdb.off>.i{color:#6db3ff}
+.cmdead.off{border-color:rgba(90,168,255,.5);background:repeating-linear-gradient(135deg,rgba(90,168,255,.06) 0 12px,transparent 12px 24px)}.cmdead.off .cmdx{background:rgba(90,168,255,.16);color:#6db3ff;box-shadow:0 0 0 6px rgba(90,168,255,.07)}
 .stx-ico{padding:12px 16px 8px}.stx-icopts{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;margin-top:10px}
 .stx-io{display:flex;flex-direction:column;align-items:center;gap:7px;padding:12px 6px 9px;border-radius:14px;border:1.5px solid #ffffff14;background:#ffffff08;color:inherit;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:border-color .15s,background .15s,transform .12s}
 .stx-io .site{width:40px;height:40px;border-radius:12px;font-size:16px}.stx-io:hover{background:#ffffff10}.stx-io:active{transform:scale(.97)}
@@ -14785,7 +15117,7 @@ body.pl{overflow:hidden!important}
 body.stxov .back-d{z-index:2600}body.stxov #toast{z-index:2700}
 .stx-ed{padding-top:calc(14px + max(env(safe-area-inset-top,0px),var(--top,0px)))}
 .stx-hsw{flex:none;margin:0 4px 0 8px}
-.stx-card.stx-dis .stx-hdb{opacity:.55}.stx-card.stx-dis{border-color:transparent}
+
 .stx-mini.off{color:var(--mu)}.stx-mini.off .stx-dot{background:#7c8aa5}
 .stx-wh{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 4px;padding:9px 12px;border-radius:12px;background:#ffc15e14;border:1px solid #ffc15e40;font-size:13px}
 .stx-hl{background:#ffc15e26;box-shadow:inset 3px 0 0 #ffc15e}
@@ -15729,6 +16061,7 @@ button:active,.card:active,.btn:active,.ib:active,#tabs a:active,.dchip:active{t
 .site.other{background:#4a4f6a}
 .lgopt.dis{opacity:.4;pointer-events:none}
 .site.lg,.site.lg.yummyani,.site.lg.aniliberty,.site.lg.animru,.site.lg.animevost{background:#12141cd9;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);padding:0;overflow:hidden;place-items:stretch}
+.site.lg.lgc{background:#12141cd9!important;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);padding:0;overflow:hidden;place-items:stretch}
 .site.lg img{width:76%;height:76%;justify-self:center;align-self:center;object-fit:contain;display:block;pointer-events:none}
 .site.lg.animevost img{width:96%;height:96%}
 .card .site{position:absolute;top:8px;right:8px;width:24px;height:24px;border-radius:8px;font-size:10.5px;box-shadow:0 2px 8px #0008;z-index:2}
@@ -17000,7 +17333,7 @@ const siteDead = id => siteState(id) !== 'ok';
 const itemDead = it => !!(it && it.site && siteDead(it.site.id));
 function cardDead(it, G) {  // червона обкладинка: сайт аніме недоступний; без скачаних серій — ще й приглушена
   const ms = G ? G.m : [it]; if (!ms.length || !ms.every(itemDead)) return '';
-  return ' sdead' + (ms.every(x => !(x.stats && x.stats.downloaded)) ? ' sdead0' : '');
+  return ' sdead' + (ms.every(x => siteState(x.site.id) === 'off') ? ' soff' : '') + (ms.every(x => !(x.stats && x.stats.downloaded)) ? ' sdead0' : '');
 }
 function cardDeadBadge(it, G) {
   const m = (G ? G.m : [it])[0]; if (!cardDead(it, G)) return '';
@@ -17011,14 +17344,17 @@ let SITES_SIG = '';
 function sitesSync() {  // список сайтів приходить із сервера: типові (крім видалених) + власні
   const m = S.set && S.set.sites_meta; if (!Array.isArray(m) || !m.length) return;
   const g = Array.isArray(S.set.sites_gone) ? S.set.sites_gone : [];
-  const sig = JSON.stringify([m, g]); if (sig === SITES_SIG) return; SITES_SIG = sig;
+  const ex = Array.isArray(S.set.sites_extra) ? S.set.sites_extra : [];
+  const sig = JSON.stringify([m, g, ex]); if (sig === SITES_SIG) return; SITES_SIG = sig;
   SITE_LIST.splice(0, SITE_LIST.length, ...m.map(x => [x[0], x[1]]));
-  Object.keys(SITE_STATE).forEach(k => delete SITE_STATE[k]); m.forEach(x => { SITE_STATE[x[0]] = x[3] || 'ok'; });
+  Object.keys(SITE_STATE).forEach(k => delete SITE_STATE[k]); m.concat(ex).forEach(x => { SITE_STATE[x[0]] = x[3] || 'ok'; });
+  Object.keys(CUSTOM_LOGOS).forEach(k => delete CUSTOM_LOGOS[k]);
   SITE_GONE.splice(0, SITE_GONE.length, ...g.map(x => [x[0], x[1]]));
   let css = '';
-  m.concat(g).forEach(([id, nm, ic]) => {
+  m.concat(ex, g).forEach(([id, nm, ic]) => {
     if (ic && ic.text) {  // власний сайт: значок задається в коді сайту (SITE.icon)
       SITE_MARK[id] = ic.text;
+      if (Array.isArray(ic.logos)) CUSTOM_LOGOS[id] = {logos: ic.logos, def: ic.default || (ic.logos[0] || {id: 'letter'}).id};
       const c1 = /^#[0-9a-f]{3,8}$/i.test(ic.color || '') ? ic.color : '#7c8aa5', c2 = /^#[0-9a-f]{3,8}$/i.test(ic.color2 || '') ? ic.color2 : c1;
       css += `.site.${id}{background:linear-gradient(135deg,${c1},${c2})!important}`;
     } else if (!SITE_MARK[id] || /^c_/.test(id)) SITE_MARK[id] = (String(nm).trim().slice(0, 1) || '?').toUpperCase();
@@ -17172,6 +17508,8 @@ function nwMix(ss, Ds) {  // Mix: стабільний список — нові
   ss.forEach((id, j) => { const L = Ds[j].items; for (let i = M.n[id]; i < L.length; i++) nwPut(M, L[i]); M.n[id] = L.length; });
   return M.out;
 }
+const nwSitesOf = x => { const a = x.sites || [x.site]; return a.concat((x.bound || []).map(b => b.site).filter(id => !a.includes(id))); };
+const nwSrcsOf = x => { const a = x.srcs || [{url: x.url, title: x.title}]; return a.concat((x.bound || []).filter(b => !a.some(y => normU(y.url) === normU(b.url))).map(b => ({url: b.url, title: b.title}))); };
 function nwPut(M, x) {
   const ks = nwKeys(x); let o = null;
   for (const k of ks) { const c = M.idx[k]; if (c && !(c.year && x.year && String(c.year) !== String(x.year))) { o = c; break; } }
@@ -17184,6 +17522,7 @@ function nwPut(M, x) {
     if (!o.rating && x.rating) o.rating = x.rating;
     if (x.lib) o.lib = true;
   } else { o = {...x, sites: [x.site], srcs: [{url: x.url, title: x.title}]}; M.out.push(o); }
+  (x.bound || []).forEach(b => { if (!o.sites.includes(b.site)) { o.sites.push(b.site); o.srcs.push({url: b.url, title: b.title}); } });
   ks.forEach(k => { if (!M.idx[k]) M.idx[k] = o; });
 }
 function nwD() {  // зведений стан поточного вигляду (для Mix — злитий список з усіх сайтів, однакові аніме об'єднані)
@@ -17200,7 +17539,7 @@ function nwFilterCount() { const f = S.nw.f; return (f.year ? 1 : 0) + (f.type ?
 function nwVisible(D) {
   const f = S.nw.f;
   let list = D.items.map((x, i) => ({x, i})).filter(({x}) =>
-    (!f.year || String(x.year) === f.year) && (!f.type || x.type === f.type) && (!f.genre || (x.genres || []).includes(f.genre)) && (!f.hide || !(x.lib || inLib(x.srcs || [x]))));
+    (!f.year || String(x.year) === f.year) && (!f.type || x.type === f.type) && (!f.genre || (x.genres || []).includes(f.genre)) && (!f.hide || !(x.lib || inLib(nwSrcsOf(x)))));
   if (f.sort === 'year') list.sort((a, b) => (b.x.year || 0) - (a.x.year || 0));
   else if (f.sort === 'title') list.sort((a, b) => a.x.title.localeCompare(b.x.title, 'uk'));
   else if (f.sort === 'rating') list.sort((a, b) => (b.x.rating || 0) - (a.x.rating || 0));
@@ -17240,12 +17579,12 @@ function nwResHTML() {
   if (bad.length && !D.loading) h += `<p class="hint" style="padding:0 16px">Не вдалось: ${esc(bad.join('; '))}</p>`;
   if (!vis.length) h += `<div class="empty" style="padding:40px 30px"><h2>Нічого не підійшло</h2><p>${D.more ? 'У завантаженому немає збігів. Можна підвантажити ще сторінки або змінити фільтри.' : 'Змініть або скиньте фільтри.'}</p></div>`;
   else h += `<div class="grid">` + vis.slice(0, lim).map(({x, i}) => {
-    const lib = x.lib || inLib(x.srcs || [x]);
+    const lib = x.lib || inLib(nwSrcsOf(x));
     return `<div class="card sr" id="nc${nwHash(x.srcs ? x.srcs[0].url : x.url)}" data-act="bopen" data-i="${i}">
       <div class="poster">
         <span>${esc((x.title || '?')[0])}</span>
         ${x.poster ? `<img class="pi${pSeen(x.poster)}" decoding="async" alt="" data-o="${esc(x.poster)}" data-s="/img?u=${encodeURIComponent(x.poster)}" onload="pLd(this)" onerror="imgErr(this)">` : ''}
-        <div class="sicons">${(x.sites || [x.site]).map(id => siteIcon({id, name: (SITE_LIST.find(y => y[0] === id) || [id, id])[1]})).join('')}</div>
+        <div class="sicons">${nwSitesOf(x).map(id => siteIcon({id, name: (SITE_LIST.find(y => y[0] === id) || [id, id])[1]})).join('')}</div>
         ${lib ? `<span class="inlib">${ico('check')}У бібліотеці</span>` : ''}
         <div class="grad"></div>
         <div class="ct"><div class="t">${esc(x.title)}</div><div class="s">${esc([x.type, x.year, x.info].filter(Boolean).join(' · '))}</div></div>
@@ -17417,10 +17756,12 @@ function stxDeadHTML(s) {
 }
 function stxIconRow(s) {  // значок сайту: зараз обраний і альтернативи — наочно
   const id = s.id, nm = s.name, c = siteIconCfg(id);
-  if (s.kind === 'custom') return `<div class="stx-row"><div class="stx-rt"><b>Значок</b><span>Задається в коді сайту: SITE.icon (текст і кольори)</span></div>${siteIconRaw(id, nm, false, 'a', ' stx-icp')}</div>`;
-  const opts = [['letter', siteIconRaw(id, nm, false, 'a'), 'Літера']].concat(LOGO_OK[id] ? (ICON_VARS[id] || []).map(([v, t]) => [v, siteIconRaw(id, nm, true, v), t]) : []);
-  const cur = !c.logo || !LOGO_OK[id] ? 'letter' : c.v;
-  return `<div class="stx-ico"><div class="stx-rt"><b>Значок</b><span>Так сайт виглядає в бібліотеці, пошуку й списках</span></div>
+  const CL = CUSTOM_LOGOS[id];
+  if (s.kind === 'custom' && !CL) return `<div class="stx-row"><div class="stx-rt"><b>Значок</b><span>Літера на кольоровому тлі з SITE['icon']. Щоб додати логотипи (з вибором тут) — допишіть в SITE['icon'] список 'logos': [{'id': 'a', 'title': 'Назва', 'svg': '<svg…>' / 'url': 'https://…' / 'data': 'data:image/png;base64,…'}] і 'default'</span></div>${siteIconRaw(id, nm, false, 'a', ' stx-icp')}</div>`;
+  const opts = [['letter', siteIconRaw(id, nm, false, 'a'), 'Літера']].concat(logoVars(id).map(([v, t]) => [v, siteIconRaw(id, nm, true, v), t + (CL && CL.def === v ? ' · типовий' : '')]));
+  if (CL && CL.def === 'letter') opts[0][2] = 'Літера · типовий';
+  const cur = !c.logo || !logoVars(id).length ? 'letter' : c.v;
+  return `<div class="stx-ico"><div class="stx-rt"><b>Значок</b><span>${CL ? 'Варіанти задано в коді сайту; обраний видно в бібліотеці, пошуку й списках' : 'Так сайт виглядає в бібліотеці, пошуку й списках'}</span></div>
     <div class="stx-icopts" role="radiogroup" aria-label="Значок сайту">${opts.map(([m, ic, t]) => `<button class="stx-io${cur === m ? ' on' : ''}" role="radio" aria-checked="${cur === m}" data-act="stxico" data-id="${esc(id)}" data-m="${esc(m)}">${ic}<span>${esc(t)}</span></button>`).join('')}</div></div>`;
 }
 function stxSyncState() {  // стан «не працює» для бібліотеки: усі відомі перевірки пошуку/новинок сайту провалені
@@ -17447,10 +17788,11 @@ function stxSiteCard(s) {
       <label class="sw stx-sw stx-hsw" title="${s.off ? 'Увімкнути' : 'Вимкнути'} сайт"><input type="checkbox" data-stx="en" data-k="${s.id}" ${s.off ? '' : 'checked'} aria-label="Сайт «${esc(s.name)}» увімкнено"></label>
       <button class="stx-ib${busy ? ' busy' : ''}" data-act="stxchk" data-k="site:${s.id}" aria-label="Перевірити ${esc(s.name)}" title="Перевірити сайт і його плеєри">${ico('refresh')}</button></header>
     <div class="stx-fold"><div><div class="stx-body">
-      ${isDead ? stxDeadHTML(s) : s.off ? `<div class="stx-offc">${ico('alert')}<div><b>Сайт вимкнено</b><span>Його немає в пошуку, новинках і виборі основного сайту; аніме з нього в бібліотеці позначено червоним. Внутрішні перемикачі нижче збережено як були.</span></div></div>` : ''}
+      ${isDead ? stxDeadHTML(s) : s.off ? `<div class="stx-offc">${ico('alert')}<div><b>Сайт вимкнено</b><span>Його немає в пошуку, новинках і виборі основного сайту; аніме з нього в бібліотеці позначено синім. Внутрішні перемикачі нижче збережено як були.</span></div></div>` : ''}
       ${stxIconRow(s)}
+      ${!custom && (s.hosts || []).length ? `<div class="stx-row"><div class="stx-rt"><b>Назва й адреси</b><span>${esc(s.name)} · ${esc((s.hosts || []).join(', '))} — програма впізнає за ними посилання; змінюються в «Код» (блок SITE зверху)</span></div></div>` : ''}
       ${custom && !(s.hosts || []).length ? `<div class="stx-row"><div class="stx-rt"><b>Адреси не задано</b><span>У коді, у блоці SITE, допишіть hosts: ['example.com'] — тоді програма впізнає посилання цього сайту</span></div></div>` : ''}
-      ${custom && s.scope === 'link' ? `<div class="stx-row"><div class="stx-rt"><b>Лише за посиланням</b><span>Не показується в пошуку й новинках. Працює, коли додати аніме з адреси: ${esc((s.hosts || []).join(', '))}</span></div></div>` : `
+      ${custom && s.scope === 'anime' ? `<div class="stx-row"><div class="stx-rt"><b>Прив'язаний до аніме</b><span>${esc(((s.anime || {}).names || [])[0] || '')} — без фільтрів у пошуку й новинках: сайт одразу з'являється в картці цього аніме (в пошуку, новинках, бібліотеці). Назви для впізнавання: ${esc(((s.anime || {}).names || []).join(' · '))}</span></div></div>` : custom && s.scope === 'link' ? `<div class="stx-row"><div class="stx-rt"><b>Лише за посиланням</b><span>Не показується в пошуку й новинках. Працює, коли додати аніме з адреси: ${esc((s.hosts || []).join(', '))}</span></div></div>` : `
       ${s.search ? row('site:' + s.id + ':search', 'search', 'Пошук', 'Показувати сайт у результатах пошуку') : `<div class="stx-row dis"><div class="stx-rt"><b>Пошук</b><span>${custom ? 'У коді немає функції search(q)' : 'Недоступно'}</span></div></div>`}
       ${s.news ? row('site:' + s.id + ':news', 'news', 'Новинки', 'Каталог онгоїнгів на вкладці «Новинки»') : `<div class="stx-row dis"><div class="stx-rt"><b>Новинки</b><span>${custom ? 'У коді немає функції browse(page)' : 'Сайт не має каталогу'}</span></div></div>`}`}
       <div class="stx-row"><div class="stx-rt"><b>Регулярна перевірка</b><span>Перевіряти цей сайт за розкладом і повідомляти про збої</span></div>${stxSw(s.id, 'auto', s.auto, 'Регулярна перевірка: ' + s.name)}</div>
@@ -17663,7 +18005,7 @@ function stxEdHTML() {
     ${E.stale ? `<div class="stx-stale" role="status"><b>Типовий код оновився разом із програмою</b><span>Нова версія вже діє. Ваша стара правка відкладена, щоб не затіняти виправлення. Показано нову типову версію.</span><div class="stx-act"><button class="btn sm" data-act="stxkeep">${ico('refresh')} Повернути мою правку</button><button class="btn sm dng" data-act="stxdrop">${ico('trash')} Відкинути мою</button></div></div>` : ''}
     ${E.err ? `<div class="stx-eerr" role="alert">${esc(E.err)}</div>` : ''}
     ${dirty ? '<div class="stx-dirty">Є незбережені зміни</div>' : ''}
-    <div class="stx-cw">${body}</div>
+    <div class="stx-cw">${E.head ? `<pre class="stx-head" aria-label="Опис сайту (лише для читання)">${esc(E.head)}</pre>` : ''}${body}</div>
     ${errHtml}
   </div></div>`;
 }
@@ -17685,7 +18027,7 @@ async function stxEdLeave() {  // true — можна йти далі (змін�
 }
 async function stxEdLoad(fn) {
   const E = S.stx.ed; E.fn = fn; E.loading = true; E.edit = false; E.draft = null; E.err = ''; stxPaint();
-  try { const r = await api('/api/site_code', stxEdBody(E, {op: 'get'})); if (S.stx.ed !== E || E.fn !== fn) return; E.src = r.src; E.stale = !!r.stale; E.missing = r.missing ? r : null; E.loading = false; }
+  try { const r = await api('/api/site_code', stxEdBody(E, {op: 'get'})); if (S.stx.ed !== E || E.fn !== fn) return; E.src = r.src; E.head = r.head || ''; E.stale = !!r.stale; E.missing = r.missing ? r : null; E.loading = false; }
   catch (e) { E.loading = false; E.src = ''; E.err = 'Не вдалося завантажити код: ' + (e.message || e); }
   stxPaint();
   if (E.goFn && !E.missing) setTimeout(() => stxEdShowFn(E), 60);
@@ -18113,20 +18455,31 @@ function homeHTML() {
 }
 
 const ICON_VARS = {animevost: [['a', 'Лисиця'], ['b', 'Знак']], aniliberty: [['red', 'Червоний'], ['purple', 'Фіолетовий']], yummyani: [['a', 'Логотип']], animru: [['a', 'Логотип']]};
+const CUSTOM_LOGOS = {};  // власні сайти з логотипами в коді: id → {logos: [{id, title, src}], def}
+const logoVars = id => CUSTOM_LOGOS[id] ? CUSTOM_LOGOS[id].logos.map(l => [l.id, l.title]) : (LOGO_OK[id] ? (ICON_VARS[id] || []) : []);
 function siteIconCfg(id) {  // значок налаштовується в блоці сайту (site_cfg.<id>.icon); старі глобальні налаштування — запасний варіант
   const c = (((S.set && S.set.site_cfg) || {})[id] || {}).icon || {}, V = S.view || {};
+  const CL = CUSTOM_LOGOS[id];
+  if (CL && !CL.logos.length) return {logo: false, v: 'a'};
+  if (CL) {  // власний сайт: вибір користувача, інакше типовий варіант із коду сайту
+    const ok = CL.logos.some(l => l.id === c.v);
+    const logo = c.logo !== undefined ? !!c.logo : CL.def !== 'letter';
+    return {logo, v: ok ? c.v : (CL.def !== 'letter' ? CL.def : CL.logos[0].id)};
+  }
   const def = id === 'animevost' ? (V.logoVost === 'b' ? 'b' : 'a') : id === 'aniliberty' ? (V.logoLib === 'purple' ? 'purple' : 'red') : 'a';
   const vs = (ICON_VARS[id] || []).map(x => x[0]);
   return {logo: c.logo !== undefined ? !!c.logo : V.logo !== false, v: vs.includes(c.v) ? c.v : def};
 }
 function siteIconRaw(id, name, logo, v, extra) {
   const nm = esc(name || '');
+  const CL = CUSTOM_LOGOS[id], cl = CL && logo ? CL.logos.find(l => l.id === v) : null;
+  if (cl) return `<span class="site lg lgc ${id}${extra || ''}" title="${nm}"><img src="${esc(cl.src)}" alt="" draggable="false"></span>`;
   if (logo && LOGO_OK[id]) return `<span class="site lg ${id}${extra || ''}" title="${nm}"><img src="/logo/${id}/${v}.svg" alt="" draggable="false"></span>`;
   return `<span class="site ${id}${extra || ''}" title="${nm}">${esc(SITE_MARK[id] || String(name || '?')[0].toUpperCase())}</span>`;
 }
 function siteIcon(site) {
   const id = (site && site.id) || 'other', c = siteIconCfg(id);
-  return siteIconRaw(id, site && site.name, c.logo, c.v, siteDead(id) ? ' sdd' : '');
+  return siteIconRaw(id, site && site.name, c.logo, c.v, siteDead(id) ? (siteState(id) === 'off' ? ' sdd sdo' : ' sdd') : '');
 }
 const LOGO_OK = {yummyani: 1, aniliberty: 1, animru: 1, animevost: 1};
 
@@ -19966,7 +20319,7 @@ const A = {
   },
   async bopen(el) {
     const x = nwD().items[Number(el.dataset.i)]; if (!x) return;
-    const srcs = x.srcs || [{url: x.url, title: x.title}];
+    const srcs = nwSrcsOf(x);
     await openAnime(srcs[0].url, x.title, nwSite() !== 'mix', srcs);  // обрано сайт — дивимось саме його, запис бібліотеки не змінюємо
   },
   libtab(el) { S.libTab = el.dataset.t; render(); },
@@ -20779,7 +21132,7 @@ function cardRes(c) {
 }
 function cardRes0(c) {
   if (c.dataset.act === 'openres') { const v = S.search.vis && S.search.vis[Number(c.dataset.g)]; if (!v) return null; return {title: S.search.sel.size ? v.its[0].title : v.g.title, srcs: v.g.items.map(x => ({url: x.url, title: x.title})), explicit: S.search.sel.size > 0}; }
-  if (c.dataset.act === 'bopen') { const x = nwD().items[Number(c.dataset.i)]; if (!x) return null; return {title: x.title, srcs: x.srcs || [{url: x.url, title: x.title}], explicit: nwSite() !== 'mix'}; }
+  if (c.dataset.act === 'bopen') { const x = nwD().items[Number(c.dataset.i)]; if (!x) return null; return {title: x.title, srcs: nwSrcsOf(x), explicit: nwSite() !== 'mix'}; }
   return null;
 }
 document.addEventListener('pointerdown', ev => {
