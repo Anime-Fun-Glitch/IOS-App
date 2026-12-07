@@ -2341,6 +2341,9 @@ def site_info(url):
   for sid, cs in list(CUSTOM_SITES.items()):  # власні сайти (Налаштування → Сайти)
     if any(h and (host == h or host.endswith('.' + h) or h in host) for h in cs.get('hosts', [])):
       return {'id': sid, 'name': cs['name']}
+  for sid, g in list((SETTINGS.get('site_gone') or {}).items()):  # видалений власний сайт: назва лишається, поки в бібліотеці є його аніме
+    if any(h and (host == h or host.endswith('.' + h)) for h in (g or {}).get('hosts', [])):
+      return {'id': sid, 'name': g.get('name') or sid}
   return {'id': 'other', 'name': host.split(':')[0].replace('www.', '') or 'Сайт'}
 
 
@@ -4418,6 +4421,11 @@ def site_cfg(key):
   return c if isinstance(c, dict) else {}
 
 
+def site_auto(key):
+  """Регулярна перевірка: за замовчуванням увімкнена (і для нових сайтів); вимкнути можна в блоці сайту."""
+  return site_cfg(key).get('auto', True) is not False
+
+
 def site_on(sid, what):
   """what: 'search' | 'news'. За замовчуванням усе ввімкнено."""
   if site_cfg(sid).get('off'):  # головний перемикач сайту
@@ -4721,7 +4729,7 @@ def _sites_notify(key):
     return
   if SETTINGS.get('site_chk', {}).get('notify', True) is False:
     return
-  if not site_cfg(_auto_key(key)).get('auto'):
+  if not site_auto(_auto_key(key)):
     return  # сповіщаємо лише про те, що ви самі поставили на регулярну перевірку
   parts = key.split(':')
   if parts[0] == 'site':
@@ -4740,11 +4748,15 @@ def _sites_loop():
         hrs = max(1, min(168, int(c.get('hours') or 6)))
       except Exception:
         hrs = 6
+      try:
+        site_gone_prune()
+      except Exception:
+        pass
       if net_state()['state'] == 'offline':
         continue
       due = []
       for k in sites_all_keys():
-        if not site_cfg(_auto_key(k)).get('auto'):
+        if not site_auto(_auto_key(k)):
           continue
         if k.startswith('site:') and not site_on(k.split(':')[1], k.split(':')[2]):
           continue
@@ -4784,7 +4796,7 @@ def api_sites():
                 'units': [{'fn': 'custom:' + sid, 'title': 'Код сайту', 'mod': False}] if cs else [{'fn': f, 'title': t, 'mod': f in CODE_OVR, 'stale': f in CODE_STALE} for f, t in CODE_UNITS.get('site:' + sid, [])],
                 'search': {'on': site_on(sid, 'search'), 'st': st('site:%s:search' % sid)} if has_s else None,
                 'news': {'on': site_on(sid, 'news'), 'st': st('site:%s:news' % sid)} if has_n else None,
-                'auto': bool(cfg.get('auto')), 'off': bool(cfg.get('off')),
+                'auto': site_auto(sid), 'off': bool(cfg.get('off')),
                 'players': pls})
   players = {}
   for sid in _site_order() + [c for c in CUSTOM_SITES if c not in SITE_IDS]:
@@ -4792,7 +4804,7 @@ def api_sites():
       b = pl_base(cid)
       players[cid] = {'name': pl_name(cid), 'base': b, 'site': sid, 'desc': PL_DESC.get(b, ''), 'modified': code_modified('player:' + b), 'stale': code_stale('player:' + b),
                       'units': [{'fn': f, 'title': t, 'mod': f in CODE_OVR, 'stale': f in CODE_STALE} for f, t in CODE_UNITS.get('player:' + b, [])],
-                      'auto': bool(site_cfg('player:' + cid).get('auto')), 'st': st('player:' + cid), 'sample': bool(PL_SAMPLE.get(cid))}
+                      'auto': site_auto('player:' + cid), 'st': st('player:' + cid), 'sample': bool(PL_SAMPLE.get(cid))}
   c = SETTINGS.get('site_chk') or {}
   gone = [{'id': x, 'name': SITE_NAMES.get(x, x), 'what': _site_what(x)} for x in SITE_DEFAULT if site_cfg(x).get('deleted')]
   return {'sites': out, 'deleted': gone, 'players': players, 'chk': {'hours': int(c.get('hours') or 6), 'notify': c.get('notify', True) is not False}, 't': now}
@@ -4802,10 +4814,15 @@ def api_sites():
 # Правка = нове визначення функції з тим самим іменем, що виконується у просторі імен модуля й підміняє типову.
 # Файл BASE_DIR/sites_code.json: {"ім'я_функції": "вихідний код"}. «Скинути» повертає збережений оригінал.
 CODE_UNITS = {  # ключ (сайт або плеєр) → [(ім'я функції, підпис)]
-    'site:aniliberty': [('_search_aniliberty', 'Пошук'), ('_browse_aniliberty', 'Новинки (каталог)'), ('_anilib_meta', 'Метадані'), ('_anilib_next', 'Наступна серія'), ('_anilib_related', 'Пов\'язане')],
-    'site:yummyani': [('_search_yummy', 'Пошук'), ('_search_yummy_api', 'Пошук (API)'), ('_search_yummy_html', 'Пошук (HTML)'), ('_browse_yummy', 'Новинки (каталог)'), ('_fetch_yummy', 'Сторінка аніме'), ('_yummy_meta', 'Метадані'), ('_yummy_next', 'Наступна серія'), ('_yummy_related', 'Пов\'язане')],
-    'site:animevost': [('_search_vost', 'Пошук'), ('_search_vost_api', 'Пошук (API)'), ('_browse_vost_all', 'Новинки (всі)'), ('_browse_vost', 'Новинки (дзеркало)'), ('_vost_cards', 'Картки каталогу'), ('_fetch_vost', 'Сторінка аніме'), ('_vost_meta', 'Метадані'), ('_vost_next', 'Наступна серія'), ('_vost_related', 'Пов\'язане')],
-    'site:animru': [('_search_animru', 'Пошук'), ('_browse_animru', 'Новинки (каталог)'), ('_animru_poster', 'Постер'), ('_animru_junk', 'Очищення назви'), ('_animru_related', 'Пов\'язане')],
+    'site:aniliberty': [('_search_aniliberty', 'Пошук'), ('_browse_aniliberty', 'Новинки (каталог)'), ('_al_catalog_html', 'Каталог (сторінка)'), ('_al_row', 'Картка каталогу'), ('_fetch_episodes', 'Сторінка аніме й серії (спільна)'),
+                        ('_al_name', 'Назва'), ('_al_poster', 'Обкладинка'), ('_al_genres', 'Жанри'), ('_anilib_meta', 'Метадані'), ('_anilib_next', 'Наступна серія'), ('_anilib_related', 'Пов\'язане'), ('_rel_anilib', 'Франшиза й рекомендації'),
+                        ('_cm_liberty_html', 'Коментарі (HTML)'), ('_cm_lib_item', 'Коментар'), ('_cm_lib_list', 'Список коментарів'), ('_cm_liberty', 'Коментарі')],
+    'site:yummyani': [('_search_yummy', 'Пошук'), ('_search_yummy_api', 'Пошук (API)'), ('_search_yummy_html', 'Пошук (HTML)'), ('_browse_yummy', 'Новинки (каталог)'), ('_fetch_yummy', 'Сторінка аніме'), ('_yummy_api', 'Запит до API'), ('_yummy_call', 'Запит із запасними адресами'), ('_yummy_meta', 'Метадані (обкладинка, опис)'), ('_yummy_next', 'Наступна серія'),
+                       ('_yummy_rel_item', 'Картка пов\'язаного'), ('_yummy_related', 'Пов\'язане'), ('_cm_yummy_item', 'Коментар'), ('_cm_yummy', 'Коментарі')],
+    'site:animevost': [('_search_vost', 'Пошук'), ('_search_vost_api', 'Пошук (API)'), ('_browse_vost_all', 'Новинки (всі)'), ('_browse_vost', 'Новинки (дзеркало)'), ('_vost_cards', 'Картки каталогу'), ('_fetch_vost', 'Сторінка аніме'), ('_is_vost', 'Чи це посилання AnimeVost'), ('_dle_results', 'Розбір результатів DLE (спільний)'), ('_vost_meta', 'Метадані (обкладинка, опис)'), ('_vost_next', 'Наступна серія'), ('_vost_related', 'Пов\'язане'),
+                        ('_cm_text', 'Текст коментаря (спільний)'), ('_cm_div', 'Блок коментаря (спільний)'), ('_cm_dle', 'Розбір коментарів DLE (спільний)'), ('_cm_dle_page', 'Коментарі (спільні з Anim-RU)')],
+    'site:animru': [('_search_animru', 'Пошук'), ('_browse_animru', 'Новинки (каталог)'), ('_animru_poster', 'Постер'), ('_animru_junk', 'Очищення назви'), ('_fetch_episodes', 'Сторінка аніме й серії (спільна)'), ('_dle_results', 'Розбір результатів DLE (спільний)'), ('_animru_related', 'Пов\'язане'),
+                       ('_cm_text', 'Текст коментаря (спільний)'), ('_cm_div', 'Блок коментаря (спільний)'), ('_cm_dle', 'Розбір коментарів DLE (спільний)'), ('_cm_dle_page', 'Коментарі (спільні з AnimeVost)')],
     'player:kodik': [('kodik_links', 'Посилання на відео'), ('_kodik_endpoint', 'Адреса API'), ('_kodik_decode', 'Декодування')],
     'player:cvh': [('cvh_links', 'Посилання на відео'), ('_cvh_norm', 'Назва озвучки')],
     'player:alloha': [('alloha_links', 'Посилання на відео'), ('_alloha_links', 'Розбір плеєра')],
@@ -5141,6 +5158,9 @@ CUSTOM_TEMPLATE = """@@SITE@@
 #
 #   search(q)     -> [{'title': 'Назва', 'url': 'https://…', 'poster': 'https://…', 'year': 2024}]
 #   browse(page)  -> ([той самий формат], є_наступна_сторінка)          # каталог для вкладки «Новинки»
+#   comments(url, page) -> [{'author': 'Ім\'я', 'text': '…', 'date': '…', 'likes': 3, 'avatar': 'https://…'}]   # або (список, є_ще)  — для вкладки type 'comments'
+#   recommended(url)    -> [{'title': 'Назва', 'url': 'https://…', 'poster': 'https://…', 'note': 'підпис'}]     # або (список, є_ще) — для вкладки type 'cards'
+#   (назви функцій для вкладок задаються в SITE['tabs'] — вкладку можна назвати як завгодно)
 #   episodes(url) -> {'title': 'Назва', 'poster': 'https://…', 'description': '…',
 #                     'episodes': [{'number': 1, 'dubbing': 'Назва озвучки',
 #                                   'players': [('Kodik', 'https://kodikplayer.com/…'), ('CVH', 'https://player.cdnvideohub.com/…')]}]}
@@ -5175,6 +5195,8 @@ def custom_template(name, scope='all', hosts=None, icon=None):
          "    'hosts': %r,    # адреси сайту, напр. ['example.com'] — за ними програма впізнає посилання\n"
          "    'scope': %r,    # 'all' — пошук, новинки, бібліотека; 'link' — лише за посиланням\n"
          "    'icon': %r,\n"
+         "    # Власні вкладки на сторінці аніме (до 6). type: 'comments' — коментарі, 'cards' — картки аніме; fn — ваша функція нижче.\n"
+         "    # 'tabs': [{'title': 'Коментарі', 'type': 'comments', 'fn': 'comments'}, {'title': 'Рекомендовані', 'type': 'cards', 'fn': 'recommended'}],\n"
          "}  # icon: text — що написано на значку (1–2 символи), color і color2 — градієнт") % (site['name'], site['hosts'], site['scope'], site['icon'])
   return CUSTOM_TEMPLATE.replace('@@SITE@@', blk)
 
@@ -5203,6 +5225,21 @@ def _custom_meta(cid, ns):
     out['hosts'] = hosts
   if 'scope' in site:
     out['scope'] = 'all' if site.get('scope') == 'all' else 'link'
+  tabs = []
+  for t in (site.get('tabs') or []):
+    if not isinstance(t, dict):
+      raise ValueError("SITE['tabs'] має бути списком словників {'title': …, 'type': 'comments'|'cards', 'fn': …}")
+    typ = str(t.get('type') or 'cards')
+    if typ not in ('comments', 'cards'):
+      raise ValueError("Вкладка «%s»: тип має бути 'comments' (коментарі) або 'cards' (картки аніме)" % (t.get('title') or '?'))
+    fn = str(t.get('fn') or ('comments' if typ == 'comments' else 'recommended'))
+    if not re.match(r'^[A-Za-z_]\w{0,40}$', fn):
+      raise ValueError("Вкладка «%s»: некоректне ім'я функції «%s»" % (t.get('title') or '?', fn))
+    title = str(t.get('title') or ('Коментарі' if typ == 'comments' else 'Рекомендовані')).strip()[:30]
+    tabs.append({'id': re.sub(r'\W', '', str(t.get('id') or fn))[:20] or fn, 'title': title, 'type': typ, 'fn': fn})
+  if len(tabs) > 6:
+    raise ValueError('Вкладок не може бути більше 6')
+  out['tabs'] = tabs
   ic = site.get('icon')
   if isinstance(ic, dict):
     ok = lambda c: isinstance(c, str) and re.match(r'^#[0-9a-fA-F]{3,8}$', c.strip())
@@ -5340,8 +5377,45 @@ def custom_fetch(cid, url):
 def sites_meta():
   """Усе, що клієнт має знати про набір сайтів (список для пошуку/новинок + позначки)."""
   custom_registry()  # видалення/повернення типових могло прийти з іншого пристрою разом із налаштуваннями
-  return [[sid, SITE_NAMES.get(sid, sid), (CUSTOM_SITES.get(sid) or {}).get('icon')] for sid in _site_order()]
+  return [[sid, SITE_NAMES.get(sid, sid), (CUSTOM_SITES.get(sid) or {}).get('icon'), site_state(sid)] for sid in _site_order()]
 
+
+def site_state(sid):
+  """ok | off | err | gone — як ставитись до сайту в бібліотеці й списках. err: усі відомі перевірки (пошук/новинки) не пройшли."""
+  c = site_cfg(sid)
+  if c.get('deleted'):
+    return 'gone'
+  if c.get('off'):
+    return 'off'
+  known = [(SITE_ST.get('site:%s:%s' % (sid, w)) or {}).get('state') for w in ('search', 'news')]
+  known = [x for x in known if x in ('ok', 'warn', 'err')]
+  return 'err' if known and all(x == 'err' for x in known) else 'ok'
+
+
+def sites_gone():
+  """Видалені сайти, що ще потрібні бібліотеці (назва й значок): [id, назва, значок|None]."""
+  out = [[x, SITE_NAMES.get(x, x), None] for x in SITE_DEFAULT if site_cfg(x).get('deleted')]
+  for cid, g in (SETTINGS.get('site_gone') or {}).items():
+    if cid not in CUSTOM_SITES:
+      out.append([cid, (g or {}).get('name') or cid, (g or {}).get('icon')])
+  return out
+
+
+def _lib_uses_site(cid):
+  with LOCK:
+    for e in list(library.values()):
+      for u in [e.get('url')] + [x.get('url') for x in e.get('sources') or []]:
+        if u and site_info(u)['id'] == cid:
+          return True
+  return False
+
+
+def site_gone_prune():
+  """Прибирає збережені дані видалених сайтів, яких у бібліотеці більше немає."""
+  g = dict(SETTINGS.get('site_gone') or {})
+  keep = {c: v for c, v in g.items() if c not in CUSTOM_SITES and _lib_uses_site(c)}
+  if keep != g:
+    api_settings({'site_gone': keep})
 
 def _cust_id(name):
   base = re.sub(r'[^a-z0-9]+', '', name.lower())[:14] or 'site'
@@ -5377,9 +5451,16 @@ def api_site_manage(b):
     if op == 'delete':
       cid = str(b.get('id') or '')
       if cid in CUSTOM_SITES:
+        cs = CUSTOM_SITES[cid]
+        if _lib_uses_site(cid):  # у бібліотеці лишились аніме з цього сайту — зберігаємо назву, адреси й значок
+          g = dict(SETTINGS.get('site_gone') or {})
+          g[cid] = {'name': cs.get('name'), 'hosts': list(cs.get('hosts') or []), 'icon': cs.get('icon')}
+          api_settings({'site_gone': g})
         CUSTOM_SITES.pop(cid, None)
         CUSTOM_NS.pop(cid, None)
         custom_save()
+        o = [x for x in (SETTINGS.get('site_order') or []) if x != cid]
+        api_settings({'site_order': o})
       elif cid in SITE_DEFAULT:
         cfg = dict(SETTINGS.get('site_cfg') or {})
         cfg[cid] = {**(cfg.get(cid) or {}), 'deleted': True}
@@ -5393,9 +5474,10 @@ def api_site_manage(b):
       if cid not in SITE_DEFAULT:
         raise ValueError('Невідомий типовий сайт')
       cfg = dict(SETTINGS.get('site_cfg') or {})
-      cfg[cid] = {k: v for k, v in (cfg.get(cid) or {}).items() if k != 'deleted'}
+      cfg[cid] = {k: v for k, v in (cfg.get(cid) or {}).items() if k not in ('deleted', 'off')}  # повернений сайт одразу працює
       api_settings({'site_cfg': cfg})
       custom_registry()
+      api_settings({'site_order': [x for x in (SETTINGS.get('site_order') or []) if x != cid] + [cid]})  # повернений — у самий низ черги
       return {'ok': True, 'view': api_sites()}
   raise ValueError('Невідома дія')
 
@@ -5553,7 +5635,7 @@ def _find_alternatives(e):
         with lock:
           found.append({'url': hit[0]['url'], 'title': hit[0]['title'], 'site': sid})
         return
-  ths = [threading.Thread(target=run, args=(s,), daemon=True) for s in SITE_IDS if s != cur_site and s not in have]
+  ths = [threading.Thread(target=run, args=(s,), daemon=True) for s in SITE_IDS if s != cur_site and s not in have and s in SEARCHERS and site_on(s, 'search')]
   for t in ths:
     t.start()
   for t in ths:
@@ -6540,6 +6622,7 @@ def entry_view(key, e):
       'dubbing': cur,
       'dubs': dubs,
       'site': site_info(e['url']),
+      'tabs': (CUSTOM_SITES.get(site_info(e['url'])['id']) or {}).get('tabs') or [],
       'url': e['url'],
       'temp': bool(e.get('temp')),
       'preview_of': e.get('preview_of') if e.get('temp') else None,
@@ -7168,6 +7251,8 @@ def _ac_pick(hours, limit):
   with LOCK:
     for k, e in library.items():
       if e.get('temp') or (e.get('archived') and not e.get('arc_auto')):
+        continue
+      if site_state(site_info(e.get('url'))['id']) in ('off', 'gone'):  # вимкнений чи видалений сайт не опитуємо
         continue
       if not e.get('chk_ts'):  # після оновлення розкидаємо перевірки у часі, щоб не було «шторму»
         e['chk_ts'] = now - random.random() * hours * 3600
@@ -7940,10 +8025,19 @@ def _keep_due_next(old, new, cur, fin=None):
   return new
 
 
+def _site_alive(url):
+  """ValueError, якщо сайт аніме вимкнено або видалено (опитувати його не можна)."""
+  si = site_info(url)
+  st = site_state(si['id'])
+  if st in ('off', 'gone'):
+    raise ValueError('Сайт «%s» %s — оновлення з нього недоступні. Скачані серії грають як завжди.' % (si['name'], 'вимкнено' if st == 'off' else 'видалено'))
+
+
 def api_check(kid, bg=False, quiet=False):
   if net_state()['state'] == 'offline':
     raise ValueError('Немає інтернету.')
   key, e = _find(kid)
+  _site_alive(e.get('url'))
   info = fetch_info(e['url'], bg=bg)
   eps = _eps_for(info, e.get('dubbing'))
   cur = sorted({x['ordinal'] for x in eps})
@@ -9449,7 +9543,7 @@ SETTINGS = {'mobile_download': False, 'auto_skip': False, 'auto_skip_opening': T
             'auto_check': True, 'auto_check_hours': 3, 'blur_thumbs': False, 'logging': False, 'multitask': True, 'ios_player': False, 'ios_pl2': False, 'web_inapp': True, 'np_ep_cover': True, 'hide_psave': False, 'auto_arc': True, 'show_scrollbar': False,
             'bg_keep': True, 'bg_check': False, 'island': True, 'island_dl': True, 'island_check': False,
             'skip_mode': 'instant', 'vol_max': 100, 'own_vol': False, 'plain_wv': False, 'wv_reload': False, 'old_cards': False, 'pc_cursor': True, 'cursor_scale': 100, 'np_cover': 'ep', 'dub_fav': [], 'dub_prio': [], 'dub_seen': [], 'fx_style': 'blocks', 'pl_style': 'neon', 'pl_btns': 'both', 'pl_fx': True, 'dtap': True, 'dtap_pc': 'pip', 'xgest_pc': 'both', 'seek_step': 10, 'recent_min': 3, 'handoff': True, 'rc': True, 'rc_in': True, 'rc_out': True, 'dv2': False, 'dbg': False, 'dbg_remote': False, 'dbg_fab': False, 'xgest': 'both', 'client': {},
-            'site_order': ['aniliberty', 'yummyani', 'animevost', 'animru'], 'site_cfg': {}, 'site_chk': {}, 'view': {}}
+            'site_order': ['aniliberty', 'yummyani', 'animevost', 'animru'], 'site_cfg': {}, 'site_chk': {}, 'site_gone': {}, 'view': {}}
 
 
 SETTINGS_DEF = __import__('copy').deepcopy(SETTINGS)
@@ -9555,6 +9649,7 @@ def api_settings(data=None):
   d = dict(SETTINGS)
   d['island_ok'] = bool(ISLAND_OK['v'])
   d['sites_meta'] = sites_meta()
+  d['sites_gone'] = sites_gone()
   return d
 
 
@@ -10054,6 +10149,7 @@ def api_comments(kid, page, parent=None):
     raise ValueError('Коментарі доступні лише онлайн.')
   url = e.get('url') or ''
   site = site_info(url)
+  _site_alive(url)
   try:
     page = max(0, int(page or 0))
   except Exception:
@@ -10070,6 +10166,49 @@ def api_comments(kid, page, parent=None):
   res['site'] = site
   res['page'] = page
   return res
+
+
+def api_site_tab(kid, tab, page):
+  """Вкладка власного сайту: коментарі або картки аніме — дані дає функція з коду сайту."""
+  key, e = _find(kid)
+  if net_state()['state'] == 'offline':
+    raise ValueError('Ця вкладка доступна лише онлайн.')
+  url = e.get('url') or ''
+  site = site_info(url)
+  _site_alive(url)
+  cs = CUSTOM_SITES.get(site['id'])
+  td = next((t for t in (cs or {}).get('tabs') or [] if t['id'] == tab), None)
+  if not td:
+    raise ValueError('Такої вкладки немає в коді сайту.')
+  try:
+    page = max(0, int(page or 0))
+  except Exception:
+    page = 0
+  fn = _custom_fn(site['id'], td['fn'])
+  try:
+    res = fn(url, page) if td['type'] == 'comments' else (fn(url, page) if page else fn(url))
+  except TypeError:
+    res = fn(url)
+  items, more = (res if isinstance(res, tuple) and len(res) == 2 else (res, False))
+  out = []
+  if td['type'] == 'comments':
+    for i, c in enumerate(items or []):
+      if isinstance(c, dict) and c.get('text'):
+        lk = c.get('likes')
+        out.append({'id': str(c.get('id') or '%d-%d' % (page, i)), 'author': str(c.get('author') or 'Гість'), 'avatar': c.get('avatar') or '',
+                    'date': str(c.get('date') or ''), 'text': str(c.get('text')), 'likes': lk if isinstance(lk, int) else None})
+    return {'type': 'comments', 'items': out, 'more': bool(more), 'page': page, 'title': td['title']}
+  have = {}
+  with LOCK:
+    for k2, e2 in library.items():
+      have[_slug_of(e2.get('url'))] = _kid(k2)
+  for c in items or []:
+    if isinstance(c, dict) and c.get('title') and c.get('url'):
+      u = str(c['url'])
+      out.append({'url': u, 'title': str(c['title']).strip(), 'note': str(c.get('note') or c.get('info') or c.get('year') or ''), 'lib': have.get(_slug_of(u)),
+                  'cur': _slug_of(u) == _slug_of(url),
+                  'poster': ('/img?u=' + quote(str(c['poster']), safe='')) if c.get('poster') else ('/relposter?u=' + quote(u, safe='')), 'rp': not c.get('poster')})
+  return {'type': 'cards', 'items': out, 'more': bool(more), 'page': page, 'title': td['title']}
 
 
 def api_skips(kid, n):
@@ -10291,6 +10430,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(api_lookup_status(q.get('task')))
       if p == '/api/comments':
         return self._json(api_comments(q.get('id'), q.get('page'), q.get('parent')))
+      if p == '/api/site_tab':
+        return self._json(api_site_tab(q.get('id'), q.get('tab'), q.get('page')))
       if p == '/api/skips':
         return self._json(api_skips(q.get('id'), q.get('n')))
       if p == '/api/stream':
@@ -11523,14 +11664,14 @@ SYNC_LOCK = threading.RLock()
 SYNC = {'st': None, 'srv': None, 'srv_err': '', 'started': False, 'found': {}, 'pending': None, 'pair_out': None, 'gen': 0,
         'status': {}, 'inb': {}, 'wake': threading.Event(), 'scanning': 0.0, 'last_rescan': 0.0, 'pair_until': 0.0, 'last_scan': 0.0}
 SYNC_SETTINGS_KEYS = ['view', 'auto_skip', 'auto_skip_opening', 'auto_skip_ending', 'auto_next', 'auto_check', 'auto_check_hours', 'blur_thumbs',
-                      'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'auto_arc', 'skip_mode', 'vol_max', 'own_vol', 'recent_min', 'site_order', 'site_cfg', 'site_chk', 'dub_fav', 'dub_prio', 'fx_style', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step',
+                      'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'auto_arc', 'skip_mode', 'vol_max', 'own_vol', 'recent_min', 'site_order', 'site_cfg', 'site_chk', 'site_gone', 'dub_fav', 'dub_prio', 'fx_style', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step',
                       # налаштування, яких немає на частині платформ, теж зберігаємо й передаємо — щоб при підключенні іншого пристрою вони відновились
                       'web_inapp', 'mobile_download', 'bg_keep', 'bg_check', 'island', 'island_dl', 'island_check', 'xgest', 'xgest_pc', 'pc_cursor', 'cursor_scale']
 SYNC_GROUPS = {'view': ['view', 'blur_thumbs'],
                'player': ['auto_skip', 'auto_skip_opening', 'auto_skip_ending', 'auto_next', 'skip_mode', 'vol_max', 'own_vol', 'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step'],
                'library': ['recent_min', 'auto_arc'],
                'auto': ['auto_check', 'auto_check_hours'],
-               'sites': ['site_order', 'site_cfg', 'site_chk', 'dub_fav', 'dub_prio'],  # + власні сайти й правки коду (cx/…, co/…)
+               'sites': ['site_order', 'site_cfg', 'site_chk', 'site_gone', 'dub_fav', 'dub_prio'],  # + власні сайти й правки коду (cx/…, co/…)
                'device': ['web_inapp', 'mobile_download', 'bg_keep', 'bg_check', 'island', 'island_dl', 'island_check', 'xgest', 'xgest_pc', 'pc_cursor', 'cursor_scale'],
                'covers': []}  # covers — не налаштування, а власні обкладинки карток (передаються разом із прапорцями аніме)
 SYNC_GNAMES = list(SYNC_GROUPS)
@@ -14185,6 +14326,10 @@ def start():
   except Exception:
     pass
   custom_load()
+  try:
+    site_gone_prune()
+  except Exception:
+    pass
   _jobs_load()
   crash_init()
   _sweep_tmp()
@@ -14545,7 +14690,7 @@ body.pl{overflow:hidden!important}
 .stx-mini{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:var(--mu)}
 .stx-mini.ok{color:#5fd38d}.stx-mini.warn{color:#ffc15e}.stx-mini.err{color:#ff7b7b}
 .stx-mini .stx-dot{width:7px;height:7px}
-.stx-off{font-size:11px;color:var(--mu)}
+.stx-offn{font-size:11px;color:var(--mu)}
 .stx-cv{flex:none;display:grid;place-items:center;width:28px;height:28px;color:var(--mu)}.stx-cv .i{width:20px;height:20px;transition:transform .25s}
 .stx-card.open .stx-cv .i{transform:rotate(180deg)}
 .stx-fold{display:grid;grid-template-rows:0fr;transition:grid-template-rows .28s cubic-bezier(.2,.8,.2,1)}
@@ -14595,6 +14740,42 @@ body.pl{overflow:hidden!important}
 .stx-wrap{max-width:760px;padding:4px 16px 40px}
 .stx-top{margin:8px 0}.stx-sched{margin:8px 0}.stx-grid{margin:12px 0;padding:0;max-width:none}.stx-note{margin:10px 0 0}
 .stx-hdb .stx-sub{height:18px;line-height:1.2}.stx-hdb .stx-sub .stx-mini{font-size:11px;line-height:1.2}
+/* недоступний сайт: червоні обкладинки, банер, коментарі, блок у списку сайтів */
+.card.sdead .poster::before{content:'';position:absolute;inset:0;z-index:0;background:linear-gradient(180deg,rgba(255,64,80,.30),rgba(150,10,30,.58));-webkit-backdrop-filter:none;backdrop-filter:none;pointer-events:none}
+.card.sdead .poster::after{content:'';position:absolute;inset:0;border-radius:inherit;border:2px solid rgba(255,92,104,.95);z-index:3;pointer-events:none}
+.card.sdead0 .poster{background-blend-mode:luminosity,normal}
+.card.sdead0 .poster::before{background:repeating-linear-gradient(135deg,transparent 0 9px,rgba(0,0,0,.22) 9px 18px),linear-gradient(180deg,rgba(110,14,30,.62),rgba(40,0,12,.86))}
+.card.sdead .seen{display:none}.card.sdead .badge{top:38px}
+.card .sdx{position:absolute;left:8px;top:8px;z-index:4;display:flex;align-items:center;gap:4px;padding:3px 8px 3px 6px;border-radius:9px;background:rgba(220,40,58,.88);color:#fff;font-size:11px;font-weight:700;-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
+.card .sdx .i{width:12px;height:12px}.card .sdx em{font-style:normal}
+.site.sdd{filter:grayscale(.85) brightness(.85);box-shadow:0 0 0 2px #ff5a64}
+.sdl .nodl{opacity:.5;filter:grayscale(.7);cursor:not-allowed}
+.sdb{display:flex;gap:12px;align-items:flex-start;margin:10px 16px;padding:12px 14px;border-radius:14px;background:rgba(255,90,100,.12);border:1px solid rgba(255,90,100,.42)}
+.sdb>.i{width:20px;height:20px;flex:none;color:#ff6b78;margin-top:1px}.sdb b{display:block;font-size:14px;margin-bottom:3px}.sdb span{display:block;font-size:12.5px;color:var(--mu);line-height:1.45}
+.sdb.off{background:rgba(255,180,84,.10);border-color:rgba(255,180,84,.4)}.sdb.off>.i{color:#ffb454}
+.cmdead{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;margin:14px 16px;padding:30px 18px;border-radius:18px;border:1.5px dashed rgba(255,90,100,.5);background:repeating-linear-gradient(135deg,rgba(255,90,100,.06) 0 12px,transparent 12px 24px)}
+.cmdead .cmdx{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;background:rgba(255,90,100,.16);color:#ff6b78;box-shadow:0 0 0 6px rgba(255,90,100,.07)}.cmdead .cmdx .i{width:26px;height:26px}
+.cmdead b{font-size:15px}.cmdead span{font-size:12.5px;color:var(--mu);max-width:320px;line-height:1.45}.cmdead.off .cmdx{background:rgba(255,180,84,.16);color:#ffb454}
+.stx-card.stx-dead{background:linear-gradient(135deg,rgba(255,80,90,.10),transparent 55%),var(--s1,#171923);border-color:rgba(255,107,107,.7)}
+.stx-card.stx-dead .stx-hd{background:repeating-linear-gradient(135deg,rgba(255,90,100,.07) 0 10px,transparent 10px 20px)}
+.stx-card.stx-dead .stx-mk{position:relative;filter:grayscale(.75);box-shadow:0 0 0 2px #ff6b6b}
+.stx-card.stx-dead .stx-mk::after{content:'!';position:absolute;right:-6px;top:-6px;width:16px;height:16px;border-radius:50%;background:#ff4d5e;color:#fff;font:800 11px/16px system-ui,sans-serif;text-align:center}
+.stx-card.stx-off .stx-mk{filter:grayscale(1)}
+.stx-deadc,.stx-offc{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-start;margin:10px 12px;padding:12px;border-radius:14px;background:rgba(255,90,100,.11);border:1px solid rgba(255,90,100,.4)}
+.stx-deadc>.i,.stx-offc>.i{width:20px;height:20px;flex:none;color:#ff6b78;margin-top:1px}.stx-deadc>div,.stx-offc>div{flex:1;min-width:180px}
+.stx-deadc b,.stx-offc b{display:block;font-size:14px;margin-bottom:3px}.stx-deadc span,.stx-offc span{display:block;font-size:12.5px;color:var(--mu);line-height:1.45}
+.stx-deadc .btn{margin-left:32px}.stx-offc{background:rgba(255,180,84,.09);border-color:rgba(255,180,84,.38)}.stx-offc>.i{color:#ffb454}
+.stx-ico{padding:12px 16px 8px}.stx-icopts{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;margin-top:10px}
+.stx-io{display:flex;flex-direction:column;align-items:center;gap:7px;padding:12px 6px 9px;border-radius:14px;border:1.5px solid #ffffff14;background:#ffffff08;color:inherit;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:border-color .15s,background .15s,transform .12s}
+.stx-io .site{width:40px;height:40px;border-radius:12px;font-size:16px}.stx-io:hover{background:#ffffff10}.stx-io:active{transform:scale(.97)}
+.stx-io.on{border-color:var(--ac,#7c6cff);background:rgba(124,108,255,.16)}
+.stx-icp{width:40px;height:40px;border-radius:12px;font-size:16px}
+.stx-dops{display:grid;gap:10px;margin:8px 0 12px}
+.stx-dop{display:flex;align-items:flex-start;gap:12px;width:100%;text-align:left;padding:13px;border-radius:16px;border:1px solid #ffffff14;background:linear-gradient(135deg,#ffffff0d,#ffffff05);color:inherit;font:inherit;cursor:pointer;transition:transform .15s,border-color .15s,background .15s}
+.stx-dop:hover{border-color:var(--ac,#7c6cff);background:#7c6cff1c}.stx-dop:active{transform:scale(.98)}
+.stx-dop>i{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:#ffffff14;flex:none}.stx-dop>i .i{width:18px;height:18px}
+.stx-dop b{display:block;font-size:14.5px;margin-bottom:3px}.stx-dop small{display:block;font-size:12px;color:var(--mu);line-height:1.4}
+.stx-dop.dng:hover{border-color:#ff6b6b;background:rgba(255,90,100,.14)}.stx-dop.dng>i{background:rgba(255,90,100,.18);color:#ff6b78}
 .stx-bar{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0}
 .stx-bt{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;min-height:62px;padding:10px 6px;border:0;border-radius:14px;background:var(--s1,#171923);color:inherit;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;text-align:center;line-height:1.2;transition:background .15s,transform .12s}
 .stx-bt .i{width:21px;height:21px;color:var(--ac,#7c6cff)}.stx-bt:hover{background:var(--s2,#20232f)}.stx-bt:active{transform:scale(.97)}.stx-bt .stx-bdg{position:absolute;top:6px;right:8px;margin:0;font-style:normal}
@@ -14616,7 +14797,7 @@ body.stxov .back-d{z-index:2600}body.stxov #toast{z-index:2700}
 .stx-hdb .stx-mk{width:30px;height:30px;font-size:12px;border-radius:9px}
 .stx-ht>b{font-size:14.5px;line-height:1.2}
 .stx-sub{flex-wrap:nowrap;gap:5px;margin-top:3px;white-space:nowrap}
-.stx-hdb .stx-sub{line-height:1.2;height:16px;overflow:visible}.stx-hdb .stx-sub .stx-kind{font-size:10px;padding:1px 6px}.stx-hdb .stx-sub .stx-mini{font-size:10.5px;gap:4px;line-height:1.2}.stx-hdb .stx-sub .stx-mini .stx-dot{width:6px;height:6px}.stx-hdb .stx-off{font-size:10px}
+.stx-hdb .stx-sub{line-height:1.2;height:16px;overflow:visible}.stx-hdb .stx-sub .stx-kind{font-size:10px;padding:1px 6px}.stx-hdb .stx-sub .stx-mini{font-size:10.5px;gap:4px;line-height:1.2}.stx-hdb .stx-sub .stx-mini .stx-dot{width:6px;height:6px}.stx-hdb .stx-offn{font-size:10px}
 .stx-cv{width:20px;height:20px}.stx-cv .i{width:16px;height:16px}
 .stx-hsw{margin:0 2px 0 2px}.stx-hsw input{width:40px;height:24px;border-radius:12px}.stx-hsw input::after{width:20px;height:20px}.stx-hsw input:checked::after{left:18px}
 .stx-hd>.stx-ib{width:32px;height:32px;border-radius:10px;margin:0 10px 0 6px}.stx-hd>.stx-ib .i{width:16px;height:16px}
@@ -16805,13 +16986,37 @@ function siteRank(id) { const o = S.set.site_order || []; const i = o.indexOf(id
 function siteOnFor(id, what) { const c = (S.set.site_cfg || {})[id]; return !(c && (c.off || c[what] === false)); }
 function siteList(what) { return SITE_LIST.filter(x => !what || siteOnFor(x[0], what)).sort((a, b) => siteRank(a[0]) - siteRank(b[0])); }  // порядок — як у налаштуваннях
 const SITE_MARK = {yummyani: 'Y', aniliberty: 'AL', animru: 'A', animevost: 'V'};
+const SITE_STATE = {}, SITE_GONE = [];
+const SITE_STLBL = {off: 'Вимкнено', gone: 'Видалено', err: 'Не працює'};
+function siteState(id) {  // ok | off | gone | err — як ставитись до сайту (вимкнений/видалений/недоступний) у бібліотеці й списках
+  if (!id || id === 'other') return 'ok';
+  const c = (S.set && S.set.site_cfg || {})[id] || {};
+  if (c.deleted) return 'gone';
+  if (c.off) return 'off';
+  if (!SITE_LIST.some(x => x[0] === id)) return SITE_GONE.some(x => x[0] === id) ? 'gone' : 'ok';
+  return SITE_STATE[id] === 'err' ? 'err' : 'ok';
+}
+const siteDead = id => siteState(id) !== 'ok';
+const itemDead = it => !!(it && it.site && siteDead(it.site.id));
+function cardDead(it, G) {  // червона обкладинка: сайт аніме недоступний; без скачаних серій — ще й приглушена
+  const ms = G ? G.m : [it]; if (!ms.length || !ms.every(itemDead)) return '';
+  return ' sdead' + (ms.every(x => !(x.stats && x.stats.downloaded)) ? ' sdead0' : '');
+}
+function cardDeadBadge(it, G) {
+  const m = (G ? G.m : [it])[0]; if (!cardDead(it, G)) return '';
+  const st = siteState(m.site.id);
+  return `<div class="sdx" title="Сайт «${esc(m.site.name)}»: ${esc(SITE_STLBL[st].toLowerCase())}">${ico('alert')}<em>${SITE_STLBL[st]}</em></div>`;
+}
 let SITES_SIG = '';
 function sitesSync() {  // список сайтів приходить із сервера: типові (крім видалених) + власні
   const m = S.set && S.set.sites_meta; if (!Array.isArray(m) || !m.length) return;
-  const sig = JSON.stringify(m); if (sig === SITES_SIG) return; SITES_SIG = sig;
+  const g = Array.isArray(S.set.sites_gone) ? S.set.sites_gone : [];
+  const sig = JSON.stringify([m, g]); if (sig === SITES_SIG) return; SITES_SIG = sig;
   SITE_LIST.splice(0, SITE_LIST.length, ...m.map(x => [x[0], x[1]]));
+  Object.keys(SITE_STATE).forEach(k => delete SITE_STATE[k]); m.forEach(x => { SITE_STATE[x[0]] = x[3] || 'ok'; });
+  SITE_GONE.splice(0, SITE_GONE.length, ...g.map(x => [x[0], x[1]]));
   let css = '';
-  m.forEach(([id, nm, ic]) => {
+  m.concat(g).forEach(([id, nm, ic]) => {
     if (ic && ic.text) {  // власний сайт: значок задається в коді сайту (SITE.icon)
       SITE_MARK[id] = ic.text;
       const c1 = /^#[0-9a-f]{3,8}$/i.test(ic.color || '') ? ic.color : '#7c8aa5', c2 = /^#[0-9a-f]{3,8}$/i.test(ic.color2 || '') ? ic.color2 : c1;
@@ -17147,14 +17352,15 @@ async function qWatch(id) {  // після зміни озвучки серве�
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) pollAC(); });
 addEventListener('focus', () => pollAC());
-function siteOrder() {
+function siteOrderAll() {  // повна черга, разом із вимкненими: вони лишаються на своїх місцях
   const o = (S.set.site_order || []).filter(x => SITE_LIST.some(y => y[0] === x));
   return o.concat(SITE_LIST.map(y => y[0]).filter(x => !o.includes(x)));
 }
+function siteOrder() { return siteOrderAll().filter(id => !((S.set.site_cfg || {})[id] || {}).off); }  // вимкнений сайт зникає з вибору основного, як видалений
 function siteGroupHTML() {
   const ord = siteOrder(), nm = id => (SITE_LIST.find(y => y[0] === id) || [id, id])[1];
   return `<div class="grp ${S.siteOpen ? 'open' : ''}" id="sitegrp">
-    <button class="gh" data-act="sitetog"><div class="tx"><b>Основний сайт</b><span>${esc(nm(ord[0]))} · порядок сайтів</span></div>${ico('chev')}</button>
+    <button class="gh" data-act="sitetog"><div class="tx"><b>Основний сайт</b><span>${esc(ord.length ? nm(ord[0]) : 'Усі сайти вимкнено')} · порядок сайтів</span></div>${ico('chev')}</button>
     <div class="fold"><div>
       <div class="row col"><span class="d">Нове аніме відкривається на першому сайті зі списку, де воно є; якщо там його немає — на наступному. Автоперевірка нових серій дивиться лише на той сайт, який вибрано для аніме, інші не навантажує.</span></div>
       ${ord.map((id, i) => `<div class="row"><span class="site ${id}">${SITE_MARK[id]}</span><div class="tx"${id === 'yummyani' ? ' data-act="dubset" style="cursor:pointer"' : ''}><b>${nm(id)}${id === 'yummyani' ? ' ' + ico('star') : ''}</b><span class="d">${i === 0 ? 'Основний' : 'Запасний ' + i}${id === 'yummyani' ? ' · озвучки ›' : ''}</span></div>
@@ -17164,7 +17370,7 @@ function siteGroupHTML() {
 }
 
 /* ───────── Сайти та плеєри (всі імена з префіксом stx) ───────── */
-S.stx = {data: null, loading: false, last: 0, busy: new Set(), sheet: null, ed: null, open: (() => { try { return new Set(JSON.parse(localStorage.getItem('stxopen') || '[]')); } catch (e) { return new Set(); } })()};
+S.stx = {data: null, loading: false, last: 0, busy: new Set(), sheet: null, ed: null, open: new Set()};
 const STX_LBL = {off: 'Вимкнено', ok: 'Працює', warn: 'Увага', err: 'Не працює', unk: 'Не перевірено', run: 'Перевірка…'};
 const STX_KIND = {default: 'Типовий', modified: 'Типовий (змінений)', custom: 'Власний'};
 function stxNavSub() {
@@ -17204,6 +17410,26 @@ function stxSiteState(s) {
   return sts.includes('err') ? 'err' : sts.includes('warn') ? 'warn' : sts.every(x => x === 'ok') ? 'ok' : sts.includes('ok') ? 'ok' : 'unk';
 }
 function stxIcoBtn(act, k, icon, label, extra) { return `<button class="stx-ib sm${extra || ''}" data-act="${act}" data-k="${esc(k)}" aria-label="${esc(label)}" title="${esc(label)}">${ico(icon)}</button>`; }
+function stxDeadHTML(s) {
+  const bad = ['search', 'news'].filter(f => s[f] && (stxGet('site:' + s.id + ':' + f) || {}).state === 'err').map(f => f === 'search' ? 'пошук' : 'новинки');
+  return `<div class="stx-deadc">${ico('alert')}<div><b>Сайт не відповідає</b><span>Не пройшли: ${esc(bad.join(', ') || 'усі перевірки')}. Якщо сайт закрився чи змінився — позначте його неактивним: дані, значок і аніме в бібліотеці збережуться.</span></div>
+    <button class="btn sm dng" data-act="stxdead" data-id="${esc(s.id)}">Сайт більше не активний</button></div>`;
+}
+function stxIconRow(s) {  // значок сайту: зараз обраний і альтернативи — наочно
+  const id = s.id, nm = s.name, c = siteIconCfg(id);
+  if (s.kind === 'custom') return `<div class="stx-row"><div class="stx-rt"><b>Значок</b><span>Задається в коді сайту: SITE.icon (текст і кольори)</span></div>${siteIconRaw(id, nm, false, 'a', ' stx-icp')}</div>`;
+  const opts = [['letter', siteIconRaw(id, nm, false, 'a'), 'Літера']].concat(LOGO_OK[id] ? (ICON_VARS[id] || []).map(([v, t]) => [v, siteIconRaw(id, nm, true, v), t]) : []);
+  const cur = !c.logo || !LOGO_OK[id] ? 'letter' : c.v;
+  return `<div class="stx-ico"><div class="stx-rt"><b>Значок</b><span>Так сайт виглядає в бібліотеці, пошуку й списках</span></div>
+    <div class="stx-icopts" role="radiogroup" aria-label="Значок сайту">${opts.map(([m, ic, t]) => `<button class="stx-io${cur === m ? ' on' : ''}" role="radio" aria-checked="${cur === m}" data-act="stxico" data-id="${esc(id)}" data-m="${esc(m)}">${ic}<span>${esc(t)}</span></button>`).join('')}</div></div>`;
+}
+function stxSyncState() {  // стан «не працює» для бібліотеки: усі відомі перевірки пошуку/новинок сайту провалені
+  const d = S.stx && S.stx.data; if (!d) return;
+  d.sites.forEach(s => {
+    const sts = ['search', 'news'].filter(f => s[f]).map(f => (stxGet('site:' + s.id + ':' + f) || {}).state).filter(x => x === 'ok' || x === 'warn' || x === 'err');
+    SITE_STATE[s.id] = sts.length && sts.every(x => x === 'err') ? 'err' : 'ok';
+  });
+}
 function stxSiteCard(s) {
   const d = S.stx.data, mark = esc((s.icon && s.icon.text) || SITE_MARK[s.id] || s.name[0]);
   const kind = s.kind === 'default' && s.modified ? 'modified' : s.kind;
@@ -17213,13 +17439,16 @@ function stxSiteCard(s) {
   const open = S.stx.open.has(s.id), sst = s.off ? 'off' : stxSiteState(s);
   const row = (k, f, label, hint) => `<div class="stx-row"><div class="stx-rt"><b>${label}</b><span>${hint}</span></div>${stxSw(s.id, f, s[f].on, label + ': ' + s.name)}${stxChip(k)}</div>`;
   const off = ['search', 'news'].filter(f => s[f] && !s[f].on).length;
-  return `<section class="stx-card stx-${sst}${s.off ? ' stx-dis' : ''}${open ? ' open' : ''}" data-id="${s.id}">
+  const isDead = !s.off && siteState(s.id) === 'err';
+  return `<section class="stx-card stx-${sst}${isDead ? ' stx-dead' : ''}${s.off ? ' stx-dis' : ''}${open ? ' open' : ''}" data-id="${s.id}">
     <header class="stx-hd"><button class="stx-hdb" data-act="stxtog" data-id="${s.id}" aria-expanded="${open}" aria-label="${esc(s.name)}: ${open ? 'згорнути' : 'розгорнути'}"><span class="site ${s.id} stx-mk">${mark}</span>
-      <span class="stx-ht"><b>${esc(s.name)}</b><span class="stx-sub"><span class="stx-kind ${kind}">${STX_KIND[kind]}</span><span class="stx-mini ${sst}"><i class="stx-dot"></i>${STX_LBL[busy && !s.off ? 'run' : sst]}</span>${off && !s.off ? `<span class="stx-off">вимкнено: ${off}</span>` : ''}</span></span>
+      <span class="stx-ht"><b>${esc(s.name)}</b><span class="stx-sub"><span class="stx-kind ${kind}">${STX_KIND[kind]}</span><span class="stx-mini ${sst}"><i class="stx-dot"></i>${STX_LBL[busy && !s.off ? 'run' : sst]}</span>${off && !s.off ? `<span class="stx-offn">вимкнено: ${off}</span>` : ''}</span></span>
       <span class="stx-cv">${ico('chev')}</span></button>
       <label class="sw stx-sw stx-hsw" title="${s.off ? 'Увімкнути' : 'Вимкнути'} сайт"><input type="checkbox" data-stx="en" data-k="${s.id}" ${s.off ? '' : 'checked'} aria-label="Сайт «${esc(s.name)}» увімкнено"></label>
       <button class="stx-ib${busy ? ' busy' : ''}" data-act="stxchk" data-k="site:${s.id}" aria-label="Перевірити ${esc(s.name)}" title="Перевірити сайт і його плеєри">${ico('refresh')}</button></header>
     <div class="stx-fold"><div><div class="stx-body">
+      ${isDead ? stxDeadHTML(s) : s.off ? `<div class="stx-offc">${ico('alert')}<div><b>Сайт вимкнено</b><span>Його немає в пошуку, новинках і виборі основного сайту; аніме з нього в бібліотеці позначено червоним. Внутрішні перемикачі нижче збережено як були.</span></div></div>` : ''}
+      ${stxIconRow(s)}
       ${custom && !(s.hosts || []).length ? `<div class="stx-row"><div class="stx-rt"><b>Адреси не задано</b><span>У коді, у блоці SITE, допишіть hosts: ['example.com'] — тоді програма впізнає посилання цього сайту</span></div></div>` : ''}
       ${custom && s.scope === 'link' ? `<div class="stx-row"><div class="stx-rt"><b>Лише за посиланням</b><span>Не показується в пошуку й новинках. Працює, коли додати аніме з адреси: ${esc((s.hosts || []).join(', '))}</span></div></div>` : `
       ${s.search ? row('site:' + s.id + ':search', 'search', 'Пошук', 'Показувати сайт у результатах пошуку') : `<div class="stx-row dis"><div class="stx-rt"><b>Пошук</b><span>${custom ? 'У коді немає функції search(q)' : 'Недоступно'}</span></div></div>`}
@@ -17278,7 +17507,7 @@ function stxHTML() {
 }
 async function stxLoad() {
   const T = S.stx; if (T.loading) return; T.loading = true;
-  try { T.data = await api('/api/sites', {}); T.err = ''; } catch (e) { T.err = 'Не вдалося завантажити: ' + (e.message || e); }
+  try { T.data = await api('/api/sites', {}); T.err = ''; stxSyncState(); } catch (e) { T.err = 'Не вдалося завантажити: ' + (e.message || e); }
   T.loading = false; stxPaint();
 }
 function stxOvClear() {
@@ -17294,7 +17523,8 @@ function stxOvPaint() {  // шторки й редактор живуть на �
   document.body.classList.toggle('stxov', !!L.querySelector('.stx-ov'));
 }
 function stxPaint(force) {
-  if (S.stx.dlg && S.stx.dlg.mode !== 'restore' && !force) return;
+  if (S.stx.dlg && S.stx.dlg.mode !== 'restore' && S.stx.dlg.mode !== 'dead' && !force) return;
+  stxSyncState();
   if (route().name !== 'sites') { const s = $('.stx-nav .tx span'); if (s) s.textContent = stxNavSub(); return; }
   const y = window.scrollY, root = $('#root'); if (!root) return;
   const ae = document.activeElement, pre = ae && ae.closest && ae.closest('.stx-pre');
@@ -17374,6 +17604,18 @@ function stxDlgHTML() {
       <div class="stx-sh-hd"><div><b>Готові сайти</b><span>${g.length ? 'Натисніть на сайт, щоб повернути його' : 'Видалених типових сайтів немає'}</span></div><button class="stx-ib stx-x" data-act="stxdlgx" aria-label="Закрити">${ico('close')}</button></div>
       ${g.length ? `<div class="stx-pkg">${g.map(x => `<button class="stx-pkt" data-act="stxrest1" data-id="${esc(x.id)}" aria-label="Повернути ${esc(x.name)}"><span class="site ${esc(x.id)} stx-pkm">${esc(SITE_MARK[x.id] || x.name[0])}</span><span class="stx-pkx"><b>${esc(x.name)}</b><small>${esc(x.what || 'Типовий сайт')}</small></span><span class="stx-pkp">${ico('plus')} Повернути</span></button>`).join('')}</div>`
         : `<div class="stx-pke"><span class="stx-pkok">${ico('check')}</span><b>Усі типові сайти на місці</b><small>Коли видалите типовий сайт, він з'явиться тут</small></div>`}</div></div>`;
+  }
+  if (D.mode === 'dead') {
+    const s = (S.stx.data && S.stx.data.sites.find(x => x.id === D.id)) || {name: D.id, kind: 'default'};
+    return `<div class="stx-ov" data-act="stxdlgx"><div class="stx-sh" role="dialog" aria-modal="true" aria-label="Сайт більше не активний" data-stop="1"><div class="grab"></div>
+      <div class="stx-sh-hd"><div><b>Сайт більше не активний?</b><span>«${esc(s.name)}» не відповідає на перевірки</span></div><button class="stx-ib stx-x" data-act="stxdlgx" aria-label="Закрити">${ico('close')}</button></div>
+      <p class="stx-msg">Оберіть, що зробити. В обох випадках аніме з цього сайту лишаються в бібліотеці (з червоною обкладинкою), скачані серії граються, а назва й значок сайту зберігаються.</p>
+      <div class="stx-dops">
+        <button class="stx-dop" data-act="stxdeadoff" data-id="${esc(s.id)}"><i>${ico('pause')}</i><span><b>Позначити неактивним</b><small>Сайт вимкнеться, але лишиться в списку з усім кодом і налаштуваннями — можна ввімкнути, коли він повернеться.</small></span></button>
+        <button class="stx-dop dng" data-act="stxdeaddel" data-id="${esc(s.id)}"><i>${ico('trash')}</i><span><b>Видалити сайт</b><small>${s.kind === 'custom' ? 'Власний сайт зникне разом із кодом.' : 'Типовий сайт зникне зі списків; його можна повернути кнопкою «Готові сайти».'}</small></span></button>
+      </div>
+      <div class="stx-act"><button class="btn" data-act="stxdlgx">Скасувати</button></div>
+    </div></div>`;
   }
   return `<div class="stx-ov" data-act="stxdlgx"><div class="stx-sh" role="dialog" aria-modal="true" aria-label="Додати свій сайт" data-stop="1"><div class="grab"></div>
     <div class="stx-sh-hd"><div><b>Додати свій сайт</b><span>Вкажіть лише назву — адреси, значок і режим задаються в коді сайту</span></div><button class="stx-ib stx-x" data-act="stxdlgx" aria-label="Закрити">${ico('close')}</button></div>
@@ -17539,7 +17781,7 @@ function settingsHTML() {
   return pageHead('Налаштування') + stBlockHTML() + sepHint() + `
   <div class="stcap">Вигляд</div>
   <div class="grp ${S.lvOpen ? 'open' : ''}" id="lvgrp">
-    <button class="gh" data-act="lvtog"><div class="tx"><b>Вигляд</b><span>Картки, значки сайтів, сітка${PC_APP ? ', курсор' : ''}</span></div>${ico('chev')}</button>
+    <button class="gh" data-act="lvtog"><div class="tx"><b>Вигляд</b><span>Картки, сітка${PC_APP ? ', курсор' : ''}</span></div>${ico('chev')}</button>
     <div class="fold"><div>
       <div class="lvprev" id="lvprev">${lvPrevHTML()}</div>
       <div class="lvsub">Картка аніме</div>
@@ -17547,10 +17789,6 @@ function settingsHTML() {
          ['seasonOnly', 'Лише номер сезону', '«Сезон N» над назвою.'], ['site', 'Значок сайту', 'Де йде аніме.'],
          ['stats', 'Прогрес і розмір', 'Переглянуто, скачано, озвучка.'], ['badge', 'Позначка нових серій', 'Бейдж із кількістю.'], ['gtitle', 'Назви груп', 'Підпис на стопці груп.']].map(lvRow).join('')}
       <div class="row"><div class="tx"><b>Колонок у сітці</b></div><div class="pch">${[2, 3].map(n => `<button data-act="lvcols" data-v="${n}" class="${S.view.cols === n ? 'on' : ''}">${n}</button>`).join('')}</div></div>
-      <div class="lvsub">Значки сайтів</div>
-      <div class="row"><div class="tx"><b>Логотипи сайтів</b><span class="d">Справжні лого замість літер.</span></div><label class="sw"><input type="checkbox" data-lv="logo" ${S.view.logo !== false ? 'checked' : ''}></label></div>
-      <div class="row lgopt${S.view.logo !== false ? '' : ' dis'}"><div class="tx"><b>AnimeVost</b></div><div class="pch">${[['a', 'Лисиця'], ['b', 'Знак']].map(([k, tt]) => `<button data-act="lgv" data-k="logoVost" data-v="${k}" class="${(S.view.logoVost === 'b' ? 'b' : 'a') === k ? 'on' : ''}">${tt}</button>`).join('')}</div></div>
-      <div class="row lgopt${S.view.logo !== false ? '' : ' dis'}"><div class="tx"><b>AniLiberty</b></div><div class="pch">${[['red', 'Червоний'], ['purple', 'Фіолетовий']].map(([k, tt]) => `<button data-act="lgv" data-k="logoLib" data-v="${k}" class="${(S.view.logoLib === 'purple' ? 'purple' : 'red') === k ? 'on' : ''}">${tt}</button>`).join('')}</div></div>
       <div class="lvsub">Серії</div>
       <div class="row"><div class="tx"><b>«Скачано на інших пристроях»</b><span class="d">Вигляд відомостей на блоках серій (стиль «як у пульті»). Показується, лише коли серія є на іншому підключеному пристрої.</span></div><div class="stsel"><select id="pdsel" aria-label="Вигляд">${PDES_OPTS.map(([k, n]) => `<option value="${k}"${PDES() === k ? ' selected' : ''}>${n}</option>`).join('')}</select></div></div>
       <div class="row"><div class="tx"><b>Розмивати скріншоти серій</b><span class="d">Захист від спойлерів у картках серій.</span></div><label class="sw"><input type="checkbox" data-set="blur_thumbs" ${S.set.blur_thumbs ? 'checked' : ''}></label></div>
@@ -17874,15 +18112,21 @@ function homeHTML() {
   ${!S.ffmpeg && S.items.length ? '<p class="err" style="padding:0 16px">' + ico('alert') + 'ffmpeg не знайдено — завантаження не працюватимуть.</p>' : ''}`;
 }
 
+const ICON_VARS = {animevost: [['a', 'Лисиця'], ['b', 'Знак']], aniliberty: [['red', 'Червоний'], ['purple', 'Фіолетовий']], yummyani: [['a', 'Логотип']], animru: [['a', 'Логотип']]};
+function siteIconCfg(id) {  // значок налаштовується в блоці сайту (site_cfg.<id>.icon); старі глобальні налаштування — запасний варіант
+  const c = (((S.set && S.set.site_cfg) || {})[id] || {}).icon || {}, V = S.view || {};
+  const def = id === 'animevost' ? (V.logoVost === 'b' ? 'b' : 'a') : id === 'aniliberty' ? (V.logoLib === 'purple' ? 'purple' : 'red') : 'a';
+  const vs = (ICON_VARS[id] || []).map(x => x[0]);
+  return {logo: c.logo !== undefined ? !!c.logo : V.logo !== false, v: vs.includes(c.v) ? c.v : def};
+}
+function siteIconRaw(id, name, logo, v, extra) {
+  const nm = esc(name || '');
+  if (logo && LOGO_OK[id]) return `<span class="site lg ${id}${extra || ''}" title="${nm}"><img src="/logo/${id}/${v}.svg" alt="" draggable="false"></span>`;
+  return `<span class="site ${id}${extra || ''}" title="${nm}">${esc(SITE_MARK[id] || String(name || '?')[0].toUpperCase())}</span>`;
+}
 function siteIcon(site) {
-  const m = {yummyani: 'Y', aniliberty: 'AL', animru: 'A', animevost: 'V'};
-  const id = (site && site.id) || 'other';
-  const nm = esc((site && site.name) || '');
-  if (S.view.logo !== false && LOGO_OK[id]) {
-    const v = id === 'animevost' ? (S.view.logoVost === 'b' ? 'b' : 'a') : id === 'aniliberty' ? (S.view.logoLib === 'purple' ? 'purple' : 'red') : 'a';
-    return `<span class="site lg ${id}" title="${nm}"><img src="/logo/${id}/${v}.svg" alt="" draggable="false"></span>`;
-  }
-  return `<span class="site ${id}" title="${nm}">${m[id] || esc(((site && site.name) || '?')[0].toUpperCase())}</span>`;
+  const id = (site && site.id) || 'other', c = siteIconCfg(id);
+  return siteIconRaw(id, site && site.name, c.logo, c.v, siteDead(id) ? ' sdd' : '');
 }
 const LOGO_OK = {yummyani: 1, aniliberty: 1, animru: 1, animevost: 1};
 
@@ -18009,9 +18253,9 @@ function cardHTML(it, i, demo, go, G) {
   const lay = (x, c) => x ? `<i class="gl ${c}${x.archived ? ' arch' : ''}" style="${psx(x)}"></i>` : '';  // шарів стільки, скільки аніме в групі (2 аніме — 1 шар позаду)
   const layers = G ? lay(rest[1], 'l2') + lay(rest[0], 'l1') : '';
   const ttl = G ? (gname(G.m) || lname(it)) : lname(it);
-  return `<${dv ? 'div' : 'a'} class="card${G ? ' gcard' : ''}${arch ? ' arch' : ''}${ENTER ? ' enter' : ''}${reo ? ' reo' : ''}${SEL ? ' csel' : ''}${V.title && !(G && V.gtitle === false) ? '' : ' hidet'}" data-id="${key}"${G ? ` data-gid="${esc(G.g)}"` : ''} ${go ? 'data-act="gmopen"' : G ? (reo ? '' : 'data-act="gopen"') : dv ? '' : `href="#/a/${it.id}"`} style="--i:${Math.min(i || 0, 12)}">
+  return `<${dv ? 'div' : 'a'} class="card${G ? ' gcard' : ''}${arch ? ' arch' : ''}${cardDead(it, G)}${ENTER ? ' enter' : ''}${reo ? ' reo' : ''}${SEL ? ' csel' : ''}${V.title && !(G && V.gtitle === false) ? '' : ' hidet'}" data-id="${key}"${G ? ` data-gid="${esc(G.g)}"` : ''} ${go ? 'data-act="gmopen"' : G ? (reo ? '' : 'data-act="gopen"') : dv ? '' : `href="#/a/${it.id}"`} style="--i:${Math.min(i || 0, 12)}">
     ${G ? `<div class="gst${rest.length >= 2 ? ' g3' : ''}">${layers}` : ''}<div class="poster""${reo ? ' data-act="csel"' : ''}${demo ? ` style="background-image:linear-gradient(160deg,${it.hue})"` : p ? ` style="background-image:url('${esc(p)}'),linear-gradient(160deg,#2b2f4d,#171926)"` : ''}>
-      ${ejb}
+      ${ejb}${cardDeadBadge(it, G)}
       ${arch && !reo ? `<i class="seen">${ico('check')}</i>` : ''}
       ${reo ? `<span class="cks">${SEL ? ico('check') : ''}</span>` : ''}
       ${p ? '' : `<span>${esc((it.title || '?')[0])}</span>`}
@@ -18097,7 +18341,13 @@ function epListHTML(it) {
   const cardsMode = epMode() === 'cards', rmMode = epMode() === 'rm';
   const rng = epRange(it, 'd');
   const eps = it.episodes.map((e, i) => i < rng.from || i >= rng.to ? '' : rmMode ? epRmHTML(it, e, i) : cardsMode ? epCardHTML(it, e, i) : epHTML(it, e, i)).join('');
-  return eps ? `${rng.chips}<div class="epscr" id="epscr"><div class="${rmMode ? 'epgrid epr' : cardsMode ? 'epgrid' : 'eps'}">${eps}</div></div>` : '<div class="eps"><div style="padding:18px;color:var(--mu)">Серій поки немає.</div></div>';
+  return eps ? `${rng.chips}<div class="epscr" id="epscr"><div class="${rmMode ? 'epgrid epr' : cardsMode ? 'epgrid' : 'eps'}${itemDead(it) ? ' sdl' : ''}">${eps}</div></div>` : '<div class="eps"><div style="padding:18px;color:var(--mu)">Серій поки немає.</div></div>';
+}
+function deadBannerHTML(it) {
+  if (!itemDead(it)) return '';
+  const st = siteState(it.site.id), alt = (it.sources || []).filter(x => !x.active && x.site && !siteDead(x.site.id));
+  const why = st === 'off' ? 'вимкнено у Налаштування → Сайти' : st === 'gone' ? 'видалено зі списку сайтів' : 'не відповідає (остання перевірка не пройшла)';
+  return `<div class="sdb ${st}">${ico('alert')}<div><b>Сайт «${esc(it.site.name)}» ${why}</b><span>Нові серії, оновлення, коментарі й пошук на ньому не працюють. ${it.stats && it.stats.downloaded ? 'Скачані серії граються як завжди.' : 'Скачаних серій немає — відтворити нічого.'}${alt.length ? ' Є інше джерело: ' + alt.map(x => esc(x.site.name)).join(', ') + ' — оберіть його нижче.' : ''}</span></div></div>`;
 }
 function detailHTML(id) {
   const it = item(id);
@@ -18112,13 +18362,15 @@ function detailHTML(id) {
   const cardsMode = epMode() === 'cards', rmMode = epMode() === 'rm';
     const rc = relCounts(it), hasRel = rc.ord + rc.sim + rc.rec > 0;
   const canCm = !!(it.site && ['yummyani', 'aniliberty', 'animru', 'animevost'].includes(it.site.id));
-  if (S.dtab === 'cm' ? !canCm : (!(hasRel || canCm) || (S.dtab === 'sim' && !rc.sim) || (S.dtab === 'rec' && !rc.rec) || (S.dtab === 'ord' && !rc.ord))) S.dtab = 'eps';
+  const xts = it.tabs || [];
+  if (S.dtab.startsWith('x:') ? !xts.some(t => 'x:' + t.id === S.dtab) : S.dtab === 'cm' ? !canCm : (!(hasRel || canCm || xts.length) || (S.dtab === 'sim' && !rc.sim) || (S.dtab === 'rec' && !rc.rec) || (S.dtab === 'ord' && !rc.ord))) S.dtab = 'eps';
   const onEps = S.dtab === 'eps';
-  const tabsHTML = (hasRel || canCm) ? `<div class="dtabs"><button class="${onEps ? 'on' : ''}" data-act="dtab" data-t="eps">Серії<small>${it.episodes.length}</small></button>
+  const tabsHTML = (hasRel || canCm || xts.length) ? `<div class="dtabs"><button class="${onEps ? 'on' : ''}" data-act="dtab" data-t="eps">Серії<small>${it.episodes.length}</small></button>
     ${rc.ord ? `<button class="${S.dtab === 'ord' ? 'on' : ''}" data-act="dtab" data-t="ord">Пов'язане<small>${rc.ord}</small></button>` : ''}
     ${rc.sim ? `<button class="${S.dtab === 'sim' ? 'on' : ''}" data-act="dtab" data-t="sim">Схожі<small>${rc.sim}</small></button>` : ''}
     ${rc.rec ? `<button class="${S.dtab === 'rec' ? 'on' : ''}" data-act="dtab" data-t="rec">Рекомендовані<small>${rc.rec}</small></button>` : ''}
-    ${canCm ? `<button class="${S.dtab === 'cm' ? 'on' : ''}" data-act="dtab" data-t="cm">Коментарі</button>` : ''}</div>` : '';
+    ${canCm ? `<button class="${S.dtab === 'cm' ? 'on' : ''}" data-act="dtab" data-t="cm">Коментарі</button>` : ''}
+    ${xts.map(t => `<button class="${S.dtab === 'x:' + t.id ? 'on' : ''}" data-act="dtab" data-t="x:${esc(t.id)}">${esc(t.title)}</button>`).join('')}</div>` : '';
   const checking = S.busy.has('check:' + id), spinning = checking || !!(S.ac && S.ac.running && S.ac.cur === id && Date.now() - (S.ac._t || 0) < 12000);
   const srcs = it.sources || [];
   return `
@@ -18139,11 +18391,12 @@ function detailHTML(id) {
     </div>
   </div>
   ${tmp && it.preview_of && item(it.preview_of) ? `<div class="tmpbar">${ico('eye')}<span>Перегляд на сайті ${esc((it.site || {}).name || '')}. У бібліотеці це аніме лишається на ${esc((item(it.preview_of).site || {}).name || 'іншому сайті')} — запис не змінено.</span></div>` : tmp ? `<div class="tmpbar">${ico('eye')}<span>Перегляд без додавання в бібліотеку. Запис зникне сам, якщо його не додати (а завантаження додає аніме автоматично).</span></div>` : ''}
+  ${deadBannerHTML(it)}
   <div class="srcs${S.busy.has('sw') ? ' dis' : ''}">${srcs.length > 1 ? srcs.map(x => `<button class="dchip${x.active ? ' on' : ''}" data-act="setsite" data-url="${esc(x.url)}">${siteIcon(x.site)}${esc(x.site.name)}</button>`).join('') : ''}
     <button class="dchip" data-act="findalts" ${S.busy.has('alts') ? 'disabled' : ''} aria-label="Знайти на інших сайтах">${ico(S.busy.has('alts') ? 'spinner' : 'search')}${srcs.length > 1 ? '' : ' Знайти на інших сайтах'}</button></div>
   ${(it.dubs || []).length > 1 ? `<div class="dubs${S.busy.has('sw') ? ' dis' : ''}">${it.dubs.map(d => `<button class="dchip${d.active ? ' on' : ''}" data-act="setdub" data-dub="${esc(d.name)}">${d.fav ? `<span class="dstar">${ico('star')}</span>` : ''}${esc(d.name)}${d.count ? `<em class="dcnt">${d.count} сер.</em>` : ''}${d.downloaded ? `<small>${ico('download')}${d.downloaded}</small>` : ''}</button>`).join('')}</div>` : ''}
   <div class="acts">
-    <button class="btn pri" data-act="playnext" ${nx || it.episodes.length ? '' : 'disabled'}>${ico('play')} ${nx ? (nx.pos > 5 ? 'Продовжити · серія ' + esc(nx.n) : 'Дивитись · серія ' + esc(nx.n)) : 'Дивитись спочатку'}</button>
+    <button class="btn pri" data-act="playnext" ${(nx || it.episodes.length) && !(itemDead(it) && !st.downloaded) ? '' : 'disabled'}>${ico('play')} ${nx ? (nx.pos > 5 ? 'Продовжити · серія ' + esc(nx.n) : 'Дивитись · серія ' + esc(nx.n)) : 'Дивитись спочатку'}</button>
     ${tmp && it.preview_of && item(it.preview_of) ? `<button class="btn ok" data-act="openlib" data-id="${esc(it.preview_of)}">${ico('book')} Відкрити в бібліотеці</button>` : tmp ? `<button class="btn ok" data-act="keep" data-lp="gpick" data-cx="tmp" data-m="lib" ${S.busy.has('keep') ? 'disabled' : ''}>${ico('plus')} В бібліотеку</button><button class="btn" data-act="keepseen" data-lp="gpick" data-cx="tmp" data-m="seen" ${S.busy.has('keep') ? 'disabled' : ''}>${ico('check')} Переглянуте</button>`
           : `<button class="btn${spinning ? ' busy' : ''}" data-act="check" ${checking ? 'disabled aria-busy="true"' : ''}>${ico('refresh')} Нові</button>`}
     <button class="btn" data-act="site" data-id="${it.id}" aria-label="Відкрити сайт (подвійний тап — скопіювати посилання)">${ico('globe')}</button>
@@ -18168,7 +18421,7 @@ function detailHTML(id) {
   </div>
   <h3 class="sec">Серії</h3>
   ${sm ? `<p class="hint"${sel ? ' style="visibility:hidden"' : ''}>Торкайтесь серій, щоб вибрати кілька. Серію можна також утримати пальцем.</p>` : ''}
-  <div id="eplist">${epListHTML(it)}</div>` : S.dtab === 'cm' ? commentsHTML(it) : relHTML(it)}
+  <div id="eplist">${epListHTML(it)}</div>` : S.dtab.startsWith('x:') ? xtabHTML(it, S.dtab.slice(2)) : S.dtab === 'cm' ? commentsHTML(it) : relHTML(it)}
   ${tmp ? '' : `<p style="text-align:center;color:var(--mu);font-size:12px;margin-top:14px">Остання перевірка: ${esc(it.checked || '—')}</p>`}
   </div></div>
   ${sel && onEps ? `<div class="dlbar">${dlbarInner(it)}</div>` : ''}${onEps && sm ? '<div class="dlsp" style="height:150px"></div>' : ''}`;
@@ -18226,7 +18479,42 @@ function cmItemHTML(x, id, rp) {
   return `<div class="cm${rp ? ' rp' : ''}"><div class="cmh"><span class="cav"${av}>${ini}</span><div><b>${esc(x.author)}</b>${x.date ? `<small>${esc(x.date)}</small>` : ''}</div>${lk}</div>
     <div class="cmt">${esc(x.text)}</div>${rep}</div>`;
 }
+const XT = {};
+async function xtLoad(id, tab, append) {
+  const it = item(id); if (!it) return;
+  const k = id + '|' + tab; let c = XT[k];
+  if (c && c.loading) return;
+  if (!c || (!append && c.key !== it.url)) c = XT[k] = {items: [], page: 0, more: false};
+  const page = append ? c.page + 1 : 0;
+  c.loading = true; c.err = ''; c.key = it.url; render();
+  try {
+    const r = await api(`/api/site_tab?id=${encodeURIComponent(id)}&tab=${encodeURIComponent(tab)}&page=${page}`);
+    c.items = append ? c.items.concat(r.items || []) : (r.items || []); c.page = page; c.more = !!r.more; c.type = r.type; c.t = Date.now();
+  } catch (e) { c.err = e.message; c.t = Date.now(); }
+  c.loading = false; render();
+}
+function xtabHTML(it, tab) {
+  const td = (it.tabs || []).find(t => t.id === tab); if (!td) return '';
+  if (itemDead(it)) return commentsHTML(it);
+  const k = it.id + '|' + tab, c = XT[k];
+  if (!c || c.key !== it.url || (!c.loading && !c.err && Date.now() - (c.t || 0) > 300000)) setTimeout(() => xtLoad(it.id, tab, false), 0);
+  let body = '';
+  if (c && c.key === it.url && c.items.length) {
+    body = td.type === 'comments' ? `<div class="cms">${c.items.map(x => cmItemHTML(x, it.id, false)).join('')}</div>`
+      : `<div class="rgrid">${c.items.map(x => `<button class="rc${x.cur ? ' cur' : ''}" data-act="openrel" data-url="${esc(x.url)}" data-lib="${esc(x.lib || '')}" data-t="${esc(x.title)}"><div class="rp"><img decoding="async" loading="lazy" alt="" src="${esc(x.poster)}" data-o="${esc(x.rp ? x.url : '')}"${x.rp ? ' data-rp="1"' : ''} onload="this.classList.add('ld')" onerror="imgErr(this)">${x.cur ? '<span class="rb">Зараз</span>' : x.lib ? '<span class="rb">У бібліотеці</span>' : ''}</div><div class="rt">${esc(x.title)}</div>${x.note ? `<div class="rm">${esc(x.note)}</div>` : ''}</button>`).join('')}</div>`;
+  }
+  let st = '';
+  if (!c || c.key !== it.url || c.loading) st = `<div class="cmst">${ico('spinner')} Завантажую…</div>`;
+  else if (c.err) st = `<div class="cmst">${esc(c.err)}<br><button class="btn sm" style="margin-top:10px" data-act="xtreload" data-tab="${esc(tab)}">${ico('refresh')} Повторити</button></div>`;
+  else if (!c.items.length) st = `<div class="cmst">${td.type === 'comments' ? 'Коментарів поки немає.' : 'Нічого не знайдено.'}</div>`;
+  const moreB = c && c.key === it.url && c.more && !c.loading && !c.err ? `<button class="btn sm cmmore" data-act="xtmore" data-tab="${esc(tab)}">Завантажити ще</button>` : '';
+  return `<h3 class="sec">${esc(td.title)} · ${esc((it.site || {}).name || '')}</h3>${body}${st}${moreB}`;
+}
 function commentsHTML(it) {
+  if (itemDead(it)) {  // сайт недоступний: коментарі не вантажимо, показуємо причину
+    const st = siteState(it.site.id);
+    return `<div class="cmdead ${st}"><div class="cmdx">${ico('alert')}</div><b>Коментарі недоступні</b><span>Сайт «${esc(it.site.name)}» ${st === 'off' ? 'вимкнено' : st === 'gone' ? 'видалено' : 'зараз не відповідає'}${st === 'err' ? '. Можливо, він змінився або закрився' : ''}.</span>${st === 'err' ? `<button class="btn sm" data-act="stxopen" data-id="${esc(it.site.id)}">${ico('refresh')} Перевірити в налаштуваннях сайтів</button>` : ''}</div>`;
+  }
   const c = CM[it.id], sn = (it.site || {}).name || '';
   setTimeout(() => cmEnsure(it.id), 0);
   let body = '';
@@ -18460,7 +18748,7 @@ function epCardHTML(it, e, i) {
     : (epJob(it.id, e.n) ? `<span class="tag dl">${ico('download')}${esc(epJobTxt(epJob(it.id, e.n)))}</span>` : `<span class="tag">${ico('cloud')}онлайн${e.qs && e.qs.length ? ' · до ' + esc(e.qs[0]) : ''}</span>`);
   const tk = it.id + '|' + e.n + '|' + (e.downloaded ? 1 : 0) + '|' + thv(it);
   const img = e.th ? `<img loading="lazy" class="${S.set.blur_thumbs ? 'bl' : ''}${S.thOk.has(tk) ? ' ld' : ''}" data-k="${esc(tk)}" alt="" src="/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${e.downloaded ? 1 : 0}&s=${thv(it)}${thg(it, e)}" onload="thOk(this)" onerror="thMiss(this)">` : '';
-  return `<div class="ec${ENTER ? ' enter' : ''}${sel ? ' sel' : ''}${e.watched ? ' w' : ''}" data-n="${esc(e.n)}" style="--i:${Math.min(i || 0, 12)}">
+  return `<div class="ec${ENTER ? ' enter' : ''}${sel ? ' sel' : ''}${e.watched ? ' w' : ''}${e.downloaded ? '' : ' nodl'}" data-n="${esc(e.n)}" style="--i:${Math.min(i || 0, 12)}">
     <div class="th" data-act="${sm ? 'sel' : 'play'}">${img}
       <span class="num">${esc(e.n)}</span>
       ${sm ? `<span class="ck">${sel ? ico('check') : ''}</span>` : ''}
@@ -18480,7 +18768,7 @@ function epRmHTML(it, e, i) {  // «блоки як у пульті» + знач
   const thi = e.th ? `<div class="thi${S.set.blur_thumbs ? ' bl' : ''}" style="background-image:url('/thumb/${it.id}/${encodeURIComponent(e.n)}?v=${dl ? 1 : 0}&s=${thv(it)}${thg(it, e)}')"></div>` : '';
   const jb = !dl ? epJob(it.id, e.n) : null;
   const qt = PR.short === 2 ? '' : dl ? [e.q, e.size ? fmtSize(e.size) : ''].filter(Boolean).join(' · ') : jb ? epJobTxt(jb) : ('онлайн' + (!PR.short && e.qs && e.qs.length ? ' · до ' + e.qs[0] : ''));
-  return `<div class="rme erm${ENTER ? ' enter' : ''}${sel ? ' sel' : ''}${e.watched ? ' w' : ''}" data-n="${esc(e.n)}" style="--i:${Math.min(i || 0, 12)}">
+  return `<div class="rme erm${ENTER ? ' enter' : ''}${sel ? ' sel' : ''}${e.watched ? ' w' : ''}${e.downloaded ? '' : ' nodl'}" data-n="${esc(e.n)}" style="--i:${Math.min(i || 0, 12)}">
     <div class="th" data-act="${sm ? 'sel' : 'play'}">${thi}<span class="num">${esc(e.n)}</span>
       ${sm ? `<span class="ck">${sel ? ico('check') : ''}</span>` : e.new ? `<span class="nw">${ico('spark')}нова</span>` : ''}
       ${e.pos > 5 && !e.watched ? `<span class="rs">${ico('clock')}${fmtT(e.pos)}</span>` : ''}${PR.th}</div>
@@ -18498,7 +18786,7 @@ function epHTML(it, e, i) {
     e.new ? '<span class="tag nw">' + ico('spark') + 'нова</span>' : '',
     e.pos > 5 && !e.watched ? `<span class="tag rs">${ico('clock')}${fmtT(e.pos)}</span>` : '',
   ].join('');
-  return `<div class="ep${ENTER ? ' enter' : ''}${sel ? ' sel' : ''}${e.watched ? ' w' : ''}" data-n="${esc(e.n)}" style="--i:${Math.min(i || 0, 14)}">
+  return `<div class="ep${ENTER ? ' enter' : ''}${sel ? ' sel' : ''}${e.watched ? ' w' : ''}${e.downloaded ? '' : ' nodl'}" data-n="${esc(e.n)}" style="--i:${Math.min(i || 0, 14)}">
     ${sm ? `<button class="ck" data-act="sel" aria-label="Вибрати">${sel ? ico('check') : ''}</button>` : ''}
     <div class="mid" data-act="${sm ? 'sel' : 'play'}"><div class="n">Серія ${esc(e.n)}</div>
       ${e.title ? `<div class="tt">${esc(e.title)}</div>` : ''}<div class="tags">${tags}</div></div>
@@ -19440,6 +19728,25 @@ const A = {
   stxchk(el) { stxRun(el.dataset.k); },
   stxadd() { S.stx.dlg = {mode: 'add', scope: 'all'}; stxPaint(true); setTimeout(() => { const i = $('#stxdn'); if (i) i.focus(); }, 40); },
   stxrestore() { S.stx.dlg = {mode: 'restore'}; stxPaint(true); },
+  stxdead(el) { S.stx.dlg = {mode: 'dead', id: el.dataset.id}; stxPaint(true); },
+  stxdeadoff(el) {
+    const k = el.dataset.id, d = S.stx.data, cf = {...(S.set.site_cfg || {})}; cf[k] = {...(cf[k] || {}), off: true}; S.set.site_cfg = cf;
+    api('/api/settings', {site_cfg: cf}).catch(e => toast(e.message, true));
+    const s = d && d.sites.find(x => x.id === k); if (s) s.off = true;
+    S.nw.want = 0; if (S.nw.site === k) S.nw.site = 'mix';
+    S.stx.dlg = null; stxPaint(true); toast('Сайт позначено неактивним', false, 'check');
+  },
+  stxdeaddel(el) { S.stx.dlg = null; stxPaint(true); A.stxdel({dataset: {id: el.dataset.id}}); },
+  stxico(el) {
+    const id = el.dataset.id, m = el.dataset.m, cf = {...(S.set.site_cfg || {})}, cur = {...((cf[id] || {}).icon || {})};
+    if (m === 'letter') cur.logo = false; else { cur.logo = true; cur.v = m; }
+    cf[id] = {...(cf[id] || {}), icon: cur}; S.set.site_cfg = cf;
+    api('/api/settings', {site_cfg: cf}).catch(e => toast(e.message, true));
+    stxPaint(true);
+  },
+  xtreload(el) { delete XT[route().id + '|' + el.dataset.tab]; render(); },
+  xtmore(el) { xtLoad(route().id, el.dataset.tab, true); },
+  stxopen(el) { S.stx.open.add(el.dataset.id); location.hash = '#/sites'; },
   stxdlgx(el, ev) {
     if (ev && ev.target && ev.target.closest && ev.target.closest('[data-stop]') && !ev.target.closest('button[data-act="stxdlgx"]')) return;
     S.stx.dlg = null; stxPaint(true);
@@ -19456,7 +19763,7 @@ const A = {
   },
   async stxdel(el) {
     const id = el.dataset.id, s = S.stx.data.sites.find(x => x.id === id); if (!s) return;
-    const msg = s.kind === 'custom' ? '«' + s.name + '» буде видалено разом із його кодом. Це незворотно.' : '«' + s.name + '» зникне зі списків, але його можна буде повернути кнопкою «Готові сайти». Аніме з цього сайту в бібліотеці лишаться.';
+    const msg = s.kind === 'custom' ? '«' + s.name + '» буде видалено разом із його кодом. Це незворотно. Аніме з нього в бібліотеці лишаться з червоною обкладинкою.' : '«' + s.name + '» зникне зі списків, але його можна буде повернути кнопкою «Готові сайти». Аніме з цього сайту в бібліотеці лишаться.';
     if (!(await askConfirm(s.kind === 'custom' ? 'Видалити власний сайт?' : 'Видалити типовий сайт?', msg, 'Видалити', true))) return;
     try { const r = await api('/api/site_manage', {op: 'delete', id}); S.stx.data = r.view; sitesRefresh(); toast('Видалено', false); stxPaint(true); }
     catch (e) { toast(e.message || String(e), true); }
@@ -19712,8 +20019,9 @@ const A = {
   },
   sitetog() { S.siteOpen = !S.siteOpen; const g = $('#sitegrp'); if (g) g.classList.toggle('open', S.siteOpen); },
   sitemv(el) {
-    const ord = siteOrder(), i = ord.indexOf(el.dataset.s), j = i + Number(el.dataset.d);
-    if (i < 0 || j < 0 || j >= ord.length) return;
+    const vis = siteOrder(), vi = vis.indexOf(el.dataset.s), vj = vi + Number(el.dataset.d);
+    if (vi < 0 || vj < 0 || vj >= vis.length) return;
+    const ord = siteOrderAll(), i = ord.indexOf(vis[vi]), j = ord.indexOf(vis[vj]);  // міняємо місцями в повній черзі; вимкнені сайти не рухаються
     [ord[i], ord[j]] = [ord[j], ord[i]]; S.set.site_order = ord; S.siteOpen = true;
     api('/api/settings', {site_order: ord}).catch(e => toast(e.message, true));
     render();
@@ -20058,10 +20366,13 @@ const A = {
   backdrop(el, ev) { if (ev.target === el && Date.now() > (S.noBd || 0)) A['dlg-no'](); },
   play(el) {
     const id = route().id; const n = Number(el.closest('[data-n]').dataset.n);
+    const it = item(id), ep = it && it.episodes.find(x => Number(x.n) === n);
+    if (it && ep && !ep.downloaded && itemDead(it)) { toast('Сайт «' + it.site.name + '» недоступний, а ця серія не скачана', true); return; }
     play(id, n);
   },
   playnext() {
-    const id = route().id, it = item(id); const nx = nextEp(it) || it.episodes[0];
+    const id = route().id, it = item(id); let nx = nextEp(it) || it.episodes[0];
+    if (nx && !nx.downloaded && itemDead(it)) { nx = it.episodes.find(x => x.downloaded && !x.watched) || it.episodes.find(x => x.downloaded); if (!nx) { toast('Сайт «' + it.site.name + '» недоступний, скачаних серій немає', true); return; } }
     if (nx) play(id, nx.n);
   },
   pclose() { closePlayer(); },
