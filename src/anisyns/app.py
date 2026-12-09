@@ -1,4 +1,6 @@
 import os
+import warnings
+warnings.filterwarnings('ignore', message='App.add_background_task is deprecated')  # відомо; працює й так, у логах не смітить
 import socket
 import traceback
 
