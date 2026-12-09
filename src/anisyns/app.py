@@ -774,8 +774,9 @@ class AnimeApp(toga.App):
                 url = await asyncio.wait_for(asyncio.shield(fut), 20)
             except asyncio.TimeoutError:  # запуск затягнувся — замість чорного екрана показуємо, на якому кроці стоїмо (і чекаємо далі)
                 try:
-                    from anisyns import anime_app as _am
-                    step = getattr(_am, 'BOOT_STEP', ['?'])[0]
+                    import sys as _sys
+                    _am = _sys.modules.get('anisyns.anime_app')  # не імпортуємо вдруге: якщо імпорт висить, це б заблокувало й екран
+                    step = getattr(_am, 'BOOT_STEP', ['?'])[0] if _am is not None else 'імпорт anime_app (модуль ще не завантажився)'
                 except Exception:
                     step = '?'
                 self.main_window.content = toga.MultilineTextInput(
