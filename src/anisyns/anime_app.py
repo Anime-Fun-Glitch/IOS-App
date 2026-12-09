@@ -14683,6 +14683,9 @@ def ignore_sigpipe():
     pass
 
 
+BOOT_STEP = ['початок']  # app.py показує BOOT_STEP[0], якщо запуск затягнувся
+
+
 def start():
   """Запускає сервер у фоні. Повторний запуск у тому ж блокноті перезапускає його."""
   ignore_sigpipe()
@@ -14695,12 +14698,15 @@ def start():
     except Exception:
       pass
   os.makedirs(BASE_DIR, exist_ok=True)
+  BOOT_STEP[0] = 'lib_load()'
   lib_load()
   try:
     _cover_rand_all()
   except Exception:
     pass
+  BOOT_STEP[0] = '_heal_folders()'
   _heal_folders()
+  BOOT_STEP[0] = 'settings_load()'
   settings_load()
   if SETTINGS.get('dbg'):
     dbg_install()
@@ -14712,34 +14718,45 @@ def start():
     _apply_multitask()
   except Exception:
     pass
+  BOOT_STEP[0] = 'notifs_load()'
   notifs_load()
+  BOOT_STEP[0] = 'newq_load()'
   newq_load()
+  BOOT_STEP[0] = 'sites_state_load()'
   sites_state_load()
+  BOOT_STEP[0] = 'code_load()'
   code_load()
   try:
     if not code_source_diag()['ok']:
       dbg_log('warn', 'Вихідний код сайтів недоступний (у збірці немає srccopy/anime_app.py) — перегляд коду порожній. Перезберіть ПК-версію з оновленим .github/workflows/build-pc.yml. Діагностика: ' + json.dumps(code_source_diag(), ensure_ascii=False)[:700])
   except Exception:
     pass
+  BOOT_STEP[0] = 'custom_load()'
   custom_load()
+  BOOT_STEP[0] = 'site_over_apply()'
   site_over_apply()
   try:
     site_gone_prune()
   except Exception:
     pass
+  BOOT_STEP[0] = '_jobs_load()'
   _jobs_load()
+  BOOT_STEP[0] = 'crash_init()'
   crash_init()
   _sweep_tmp()
   tmp_sweep(0)
+  BOOT_STEP[0] = 'server = _Server((HOST, PORT), Handler)'
   server = _Server((HOST, PORT), Handler)
   g['_app_server'] = server
   _SRV['srv'] = server
   _SRV['th'] = threading.Thread(target=server.serve_forever, daemon=True)
   _SRV['th'].start()
   try:
+    BOOT_STEP[0] = '_sync_boot()'
     _sync_boot()
   except Exception:
     pass
+  BOOT_STEP[0] = 'watchdog_start()'
   watchdog_start()
   threading.Thread(target=_meta_refresh_loop, daemon=True).start()
   threading.Thread(target=_thumb_gc, daemon=True).start()

@@ -1,6 +1,4 @@
 import os
-import warnings
-warnings.filterwarnings('ignore', message='App.add_background_task is deprecated')  # відомо; працює й так, у логах не смітить
 import socket
 import traceback
 
@@ -771,7 +769,18 @@ class AnimeApp(toga.App):
         url = None
         err = None
         try:
-            url = await loop.run_in_executor(None, _boot_server, self)
+            fut = loop.run_in_executor(None, _boot_server, self)
+            try:
+                url = await asyncio.wait_for(asyncio.shield(fut), 20)
+            except asyncio.TimeoutError:  # запуск затягнувся — замість чорного екрана показуємо, на якому кроці стоїмо (і чекаємо далі)
+                try:
+                    from anisyns import anime_app as _am
+                    step = getattr(_am, 'BOOT_STEP', ['?'])[0]
+                except Exception:
+                    step = '?'
+                self.main_window.content = toga.MultilineTextInput(
+                    readonly=True, value='Запуск триває довго…\nКрок: ' + str(step) + '\n\nЯкщо екран не змінюється — надішліть цей текст розробнику.', style=Pack(flex=1))
+                url = await fut
         except Exception:
             err = traceback.format_exc()
         if url is None:
