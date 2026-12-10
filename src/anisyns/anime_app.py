@@ -38,6 +38,23 @@ PORT = 8765
 PC_KEY = ''  # у ПК-версії: випадковий ключ запуску; без нього (cookie / заголовок / ?k=) сервер відповідає 403, тож у браузері програму відкрити не можна
 HOST = '127.0.0.1'
 INDEX_SERVED = [0.0]
+BEACON = {}
+
+
+def boot_report():
+  """Текстовий звіт, де застряг запуск: крок start(), віддана сторінка, сигнали JS і стеки всіх потоків Python."""
+  import traceback as _tb
+  t = time.time()
+  out = ['крок start(): ' + str(BOOT_STEP[0]),
+         'сторінку віддано: ' + (('%.1f с тому' % (t - INDEX_SERVED[0])) if INDEX_SERVED[0] else 'НІ'),
+         'JS b1 (початок скрипта): ' + (('%.1f с тому' % (t - BEACON['b1'])) if BEACON.get('b1') else 'НІ'),
+         'JS b2 (кінець скрипта): ' + (('%.1f с тому' % (t - BEACON['b2'])) if BEACON.get('b2') else 'НІ'),
+         'ready: ' + (('%.1f с тому' % (t - READY[0])) if READY[0] else 'НІ'), '']
+  names = {th.ident: th.name for th in threading.enumerate()}
+  for tid, fr in sys._current_frames().items():
+    out.append('── потік ' + str(names.get(tid, tid)))
+    out.extend(x.rstrip() for x in _tb.format_stack(fr)[-6:])
+  return '\n'.join(out)[:6000]
 PULSE = [0.0]  # останній «пульс» сторінки (JS живий): якщо застосунок активний, а пульсу нема — WebView завис, обгортка його перезавантажить
 def _boot_ok():
   try:
@@ -10942,6 +10959,8 @@ class Handler(BaseHTTPRequestHandler):
           '/api/pstate': lambda: api_pstate(b),
           '/api/sync_dl': lambda: api_sync_dl(b.get('peer'), b.get('id'), b.get('episodes'), b.get('quality'), b.get('dub')),
           '/api/open_web': lambda: api_open_web(b.get('url'), b.get('ext')),
+          '/api/b1': lambda: (BEACON.__setitem__('b1', time.time()), {'ok': True})[1],
+          '/api/b2': lambda: (BEACON.__setitem__('b2', time.time()), {'ok': True})[1],
           '/api/ready': lambda: (READY.__setitem__(0, time.time()), _boot_ok(), {'ok': True})[2],
           '/api/progress': lambda: api_progress(b.get('id'), b.get('n'), b.get('t', 0)),
           '/api/download': lambda: api_download(b.get('id'), b.get('episodes') or [], b.get('quality') or '720p'),
@@ -16766,6 +16785,7 @@ html[data-pc].pcfs .vc .sk{left:28px;right:28px}
 
 <script>
 'use strict';
+try{fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}catch(e){}
 /* ───────── Дебаг-консоль: ядро (перехоплення console, формат, виконання) ───────── */
 const DBG = {ents: [], seq: 0, last: 0, boot: '', rem: null, rents: [], rlast: 0, rboot: '', rjs: null, rup: 0, rname: '', flt: 'all', hist: [], pend: [], miss: 0, views: [], busy: 0, t: null, tab: false, fl: false, pyok: true, stat: 'ok', runs: 0};
 try { DBG.hist = JSON.parse(localStorage.getItem('dbghist') || '[]'); } catch (e) {}
@@ -24772,6 +24792,7 @@ if (PC_APP) (function () {
   addEventListener('resize', close); addEventListener('blur', close);
   document.addEventListener('scroll', e => { if (menu && !menu.contains(e.target)) close(); }, true);
 })();
+try{fetch('/api/b2',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}catch(e){}
 </script>
 </body>
 </html>

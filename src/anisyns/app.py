@@ -771,7 +771,7 @@ class AnimeApp(toga.App):
         try:
             fut = loop.run_in_executor(None, _boot_server, self)
             try:
-                url = await asyncio.wait_for(asyncio.shield(fut), 20)
+                url = await asyncio.wait_for(asyncio.shield(fut), 10)
             except asyncio.TimeoutError:  # запуск затягнувся — замість чорного екрана показуємо, на якому кроці стоїмо (і чекаємо далі)
                 try:
                     import sys as _sys
@@ -779,8 +779,12 @@ class AnimeApp(toga.App):
                     step = getattr(_am, 'BOOT_STEP', ['?'])[0] if _am is not None else 'імпорт anime_app (модуль ще не завантажився)'
                 except Exception:
                     step = '?'
+                try:
+                    rep = _am.boot_report() if _am is not None else ''
+                except Exception:
+                    rep = ''
                 self.main_window.content = toga.MultilineTextInput(
-                    readonly=True, value='Запуск триває довго…\nКрок: ' + str(step) + '\n\nЯкщо екран не змінюється — надішліть цей текст розробнику.', style=Pack(flex=1))
+                    readonly=True, value='Запуск триває довго…\nКрок: ' + str(step) + '\n\n' + rep + '\n\nНадішліть скріншот розробнику. Якщо запуск завершиться — екран зміниться сам.', style=Pack(flex=1))
                 url = await fut
         except Exception:
             err = traceback.format_exc()
@@ -839,6 +843,32 @@ class AnimeApp(toga.App):
             except Exception:
                 import asyncio
                 asyncio.ensure_future(_drop_cover(self))
+
+            async def _diag(app, **kwargs):  # сторінка не намалювалась за 12 с — показуємо звіт замість порожнього екрана
+                import asyncio, time
+                t0 = time.time()
+                while anime_app.READY[0] < t0 and time.time() - t0 < 12:
+                    await asyncio.sleep(0.2)
+                if anime_app.READY[0] >= t0:
+                    return
+                try:
+                    import html as _h
+                    rep = anime_app.boot_report()
+                    page = '<meta name=viewport content="width=device-width,initial-scale=1"><body style="background:#0d0e13;color:#eee;font:12px monospace;padding:50px 10px"><b>Сторінка не запустилась за 12 с.</b> Надішліть скріншот розробнику.<pre style="white-space:pre-wrap">' + _h.escape(rep) + '</pre>'
+                    _on_main(lambda: wv.loadHTMLString_baseURL_(page, None))
+                    try:
+                        if getattr(self, '_cover', None) is not None:
+                            self._cover.removeFromSuperview()
+                            self._cover = None
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+            try:
+                self.add_background_task(_diag)
+            except Exception:
+                import asyncio
+                asyncio.ensure_future(_diag(self))
 
             async def _bg(app, **kwargs):
                 await _inset_loop(app, wv, view)
