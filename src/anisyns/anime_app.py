@@ -38,31 +38,7 @@ PORT = 8765
 PC_KEY = ''  # у ПК-версії: випадковий ключ запуску; без нього (cookie / заголовок / ?k=) сервер відповідає 403, тож у браузері програму відкрити не можна
 HOST = '127.0.0.1'
 INDEX_SERVED = [0.0]
-BEACON = {}
-
-
-def boot_report():
-  """Текстовий звіт, де застряг запуск: крок start(), віддана сторінка, сигнали JS і стеки всіх потоків Python."""
-  import traceback as _tb
-  t = time.time()
-  out = ['крок start(): ' + str(BOOT_STEP[0]),
-         'сторінку віддано: ' + (('%.1f с тому' % (t - INDEX_SERVED[0])) if INDEX_SERVED[0] else 'НІ'),
-         'JS b1 (початок скрипта): ' + (('%.1f с тому' % (t - BEACON['b1'])) if BEACON.get('b1') else 'НІ'),
-         'JS b2 (кінець скрипта): ' + (('%.1f с тому' % (t - BEACON['b2'])) if BEACON.get('b2') else 'НІ'),
-         'ready: ' + (('%.1f с тому' % (t - READY[0])) if READY[0] else 'НІ'), '']
-  names = {th.ident: th.name for th in threading.enumerate()}
-  for tid, fr in sys._current_frames().items():
-    out.append('── потік ' + str(names.get(tid, tid)))
-    out.extend(x.rstrip() for x in _tb.format_stack(fr)[-6:])
-  return '\n'.join(out)[:6000]
 PULSE = [0.0]  # останній «пульс» сторінки (JS живий): якщо застосунок активний, а пульсу нема — WebView завис, обгортка його перезавантажить
-def _boot_ok():
-  try:
-    os.remove(os.path.join(BASE_DIR, 'boot.pending'))
-  except Exception:
-    pass
-
-
 READY = [0.0]  # коли сторінка вперше намалювалась (сигнал для iPhone-обгортки)
 IOS_APP = False  # true, коли працює всередині iPhone-застосунку (див. app.py): тоді сторінка сама враховує вирізи екрана
 PC_APP = False  # true, коли працює всередині ПК-застосунку (вікно WebView2, див. pc/): сторінка вмикає режим ПК (data-pc)
@@ -3055,31 +3031,9 @@ def _alloha_links(iframe_url, referer):
 
 
 
-def custom_player(iframe, referer):
-  """Функція player(url, referer) у коді власного сайту: розбір його плеєра за хостом (links, headers, skips[, thumbnail]). Нема — None."""
-  host = _host_of(iframe)
-  for cid, cs in list(CUSTOM_SITES.items()):
-    f = (CUSTOM_NS.get(cid) or {}).get('player')
-    if not callable(f) or site_cfg(cid).get('off') or site_cfg(cid).get('deleted'):
-      continue
-    if not any(h and (host == h or host.endswith('.' + h)) for h in cs.get('hosts') or []):
-      continue
-    r = f(iframe, referer)
-    if isinstance(r, dict):
-      r = (r, {'Referer': referer}, {})
-    if not isinstance(r, (tuple, list)) or not r or not isinstance(r[0], dict) or not r[0]:
-      raise RuntimeError('player() сайту «%s» має повертати (links, headers, skips): links — {"720p": "https://….mp4"}' % cs['name'])
-    r = list(r) + [{'Referer': referer}, {}, None][len(r) - 1:]
-    return (r[0], r[1] or {}, r[2] or {}, r[3] if len(r) > 3 else None)
-  return None
-
-
 def player_links(name, iframe, referer):
   """Вибір розбору за плеєром (назва або хост iframe). Щоб додати новий плеєр — допишіть гілку сюди."""
   nl, host = (name or '').lower(), _host_of(iframe)
-  cp = custom_player(iframe, referer)
-  if cp is not None:  # власний сайт сам розбирає свій плеєр (функція player() у його коді)
-    return cp
   if 'kodik' in nl or 'kodik' in host:
     return 'kodik'
   if 'cvh' in nl or 'cdnvideohub' in host or 'cvh' in iframe.lower():
@@ -4479,24 +4433,6 @@ def site_on(sid, what):
   return site_cfg(sid).get(what, True) is not False
 
 
-def bound_sites():
-  """Власні сайти, прив'язані до одного аніме (SITE scope 'anime'): [(id, {'names': […], 'url': …})]. Вимкнені/видалені не рахуються."""
-  out = []
-  for cid, cs in list(CUSTOM_SITES.items()):
-    an = cs.get('anime')
-    if cs.get('scope') != 'anime' or not isinstance(an, dict) or not an.get('url') or not an.get('names'):
-      continue
-    c = site_cfg(cid)
-    if c.get('off') or c.get('deleted'):
-      continue
-    out.append((cid, an))
-  return out
-
-
-def _bound_hit(an, *names):
-  return _keys_match(title_keys(*names), title_keys(*an['names']), weak=False)
-
-
 def sites_active(what):
   return [s for s in _site_order() if site_on(s, what) and (what != 'news' or s in BROWSERS) and (what != 'search' or s in SEARCHERS)]
 
@@ -4800,7 +4736,7 @@ def _sites_notify(key):
     title = '%s: %s не працює' % (SITE_NAMES.get(parts[1], parts[1]), 'пошук' if parts[2] == 'search' else 'новинки')
   else:
     title = '%s: %s не працює' % (SITE_NAMES.get(parts[1].partition('~')[0], parts[1].partition('~')[0]), pl_name(parts[1]))
-  notif_add('site', title=title, msg=o.get('msg', ''), key=key, sub='player' if parts[0] == 'player' else 'site')
+  notif_add('site', title=title, msg=o.get('msg', ''), key=key)
 
 
 def _sites_loop():
@@ -4825,12 +4761,6 @@ def _sites_loop():
         if k.startswith('site:') and not site_on(k.split(':')[1], k.split(':')[2]):
           continue
         if time.time() - (SITE_ST.get(k) or {}).get('t', 0) >= hrs * 3600:
-          try:  # інший пристрій щойно знайшов цю поломку (повідомлення синхронізоване) — вдруге не перевіряємо й не дублюємо
-            with _NOTIF_LOCK:
-              if any(x.get('type') == 'site' and x.get('key') == k and time.time() - (x.get('ts') or 0) < hrs * 3600 for x in NOTIFS):
-                continue
-          except Exception:
-            pass
           due.append(k)
       for k in due[:6]:
         sites_check(k)
@@ -4849,134 +4779,6 @@ def _site_what(sid):
   return ', '.join(w)
 
 
-def _default_hosts(sid):
-  return list(next((k for i, _n, k in SITES if i == sid), ()))
-
-
-_DEF_ICON_TITLES = {'animevost': {'a': 'Лисиця', 'b': 'Знак'}, 'aniliberty': {'red': 'Червоний', 'purple': 'Фіолетовий'}, 'yummyani': {'a': 'Логотип'}, 'animru': {'a': 'Логотип'}}
-_DEF_ICON = {'yummyani': ('Y', '#ff5d8f', '#ff8f5d'), 'aniliberty': ('AL', '#5b8cff', '#8f5bff'), 'animru': ('A', '#17c3a3', '#2f8fd8'), 'animevost': ('V', '#f5a524', '#e5484d')}
-SITES_BASE = [tuple(x) for x in SITES]
-SITE_NAMES_BASE = dict(SITE_NAMES)
-_SO_SIG = [None]
-
-
-def site_over(sid):
-  return (SETTINGS.get('site_over') or {}).get(sid)
-
-
-def site_over_apply():
-  """Застосовує правки блоку SITE типових сайтів (назва, адреси) до списків програми."""
-  ov = SETTINGS.get('site_over') or {}
-  sig = json.dumps(ov, sort_keys=True, ensure_ascii=False)
-  if sig == _SO_SIG[0]:
-    return
-  _SO_SIG[0] = sig
-  SITES[:] = [(sid, (ov.get(sid) or {}).get('name') or nm, tuple((ov.get(sid) or {}).get('hosts') or keys)) for sid, nm, keys in SITES_BASE]
-  for sid, nm in SITE_NAMES_BASE.items():
-    SITE_NAMES[sid] = (ov.get(sid) or {}).get('name') or nm
-
-
-def site_dict_base(sid):
-  """Типовий SITE сайту — як його задає програма."""
-  t, c1, c2 = _DEF_ICON.get(sid, (sid[:1].upper(), None, None))
-  logos = [{'id': k, 'title': _DEF_ICON_TITLES.get(sid, {}).get(k, k), 'builtin': True} for k in (LOGOS.get(sid) or {})]
-  ic = {'text': t, 'color': c1, 'color2': c2, 'logos': logos, 'default': logos[0]['id'] if logos else 'letter'}
-  return {'name': SITE_NAMES_BASE.get(sid, sid), 'hosts': list(next((k for i, _n, k in SITES_BASE if i == sid), ())), 'icon': ic}
-
-
-def site_dict_eff(sid):
-  return site_over(sid) or site_dict_base(sid)
-
-
-def site_head(sid):
-  """Блок SITE типового сайту — на самому початку його коду, редагується як і в власних сайтів."""
-  if sid not in SITE_DEFAULT:
-    return ''
-  d = site_dict_eff(sid)
-  ic = d['icon']
-  logos = ['               %s,' % repr({k: v for k, v in l.items() if k != 'builtin'}) for l in ic.get('logos') or []]
-  return '\n'.join([
-    '# ── Опис сайту. Тут задається все: назва, адреси, значок і логотипи. Змініть і натисніть «Зберегти» — застосується одразу.',
-    '# Логотипи: без svg/url/data — вбудований логотип програми (за id); свій: {\'id\': \'x\', \'title\': \'Назва\', \'svg\': \'<svg…>\'} (або \'url\' / \'data\').',
-    'SITE = {',
-    '    \'name\': %r,    # назва в списках' % d['name'],
-    '    \'hosts\': %r,    # ключові частини адреси, за якими програма впізнає посилання' % d['hosts'],
-    '    \'scope\': \'all\',    # пошук, новинки (де є каталог), бібліотека',
-    '    \'icon\': {\'text\': %r, \'color\': %r, \'color2\': %r,' % (ic.get('text'), ic.get('color'), ic.get('color2')),
-    '             \'logos\': [', *logos, '             ],',
-    '             \'default\': %r},    # який значок діє, поки користувач не обрав інший (\'letter\' — літера)' % ic.get('default'),
-    '}', ''])
-
-
-def _site_over_parse(sid, site):
-  if not isinstance(site, dict):
-    raise ValueError('SITE має бути словником {"name": …, "hosts": […], "icon": {…}}')
-  nm = str(site.get('name') or '').strip()[:40]
-  if not nm:
-    raise ValueError('У SITE порожня назва')
-  raw_h = site.get('hosts')
-  hosts = [str(x).strip().lower() for x in (raw_h.split() if isinstance(raw_h, str) else (raw_h or [])) if str(x).strip()][:8]
-  if not hosts:
-    raise ValueError("У SITE порожні 'hosts' — потрібна хоча б одна ключова частина адреси")
-  for osid, onm, keys in SITES_BASE:
-    over = (site_over(osid) or {}).get('hosts') or keys
-    if osid != sid and any(k in h or h in k for k in over for h in hosts):
-      raise ValueError('Адреса належить типовому сайту «%s»' % onm)
-  for oc, ov in CUSTOM_SITES.items():
-    if set(ov.get('hosts') or []) & set(hosts):
-      raise ValueError('Адреса вже використовується сайтом «%s»' % ov['name'])
-  base = site_dict_base(sid)['icon']
-  ic = site.get('icon') if isinstance(site.get('icon'), dict) else {}
-  ok = lambda c: isinstance(c, str) and re.match(r'^#[0-9a-fA-F]{3,8}$', c.strip())
-  out_ic = {'text': str(ic.get('text') or base['text']).strip()[:2] or base['text'],
-            'color': ic['color'].strip() if ok(ic.get('color')) else base['color'],
-            'color2': ic['color2'].strip() if ok(ic.get('color2')) else (ic['color'].strip() if ok(ic.get('color')) else base['color2'])}
-  logos, raw = [], ic.get('logos') if 'logos' in ic else base['logos']
-  if raw and not isinstance(raw, (list, tuple)):
-    raise ValueError("SITE['icon']['logos'] має бути списком словників")
-  for l in (raw or [])[:8]:
-    if isinstance(l, dict) and not (l.get('svg') or l.get('url') or l.get('data')) and l.get('id') in (LOGOS.get(sid) or {}):
-      it = {'id': l['id'], 'title': str(l.get('title') or l['id']).strip()[:24], 'builtin': True}
-    else:
-      it = _parse_logos([l])[0]
-    if any(x['id'] == it['id'] for x in logos):
-      raise ValueError('Логотип «%s»: id «%s» повторюється' % (it['title'], it['id']))
-    logos.append(it)
-  out_ic['logos'] = logos
-  d = str(ic.get('default') or '').strip()
-  out_ic['default'] = d if d == 'letter' or d in [l['id'] for l in logos] else (logos[0]['id'] if logos else 'letter')
-  return {'name': nm, 'hosts': hosts, 'icon': out_ic}
-
-
-def _site_over_set(sid, new):
-  """Зберігає правки SITE типового сайту (або знімає, якщо вони збігаються з типовими)."""
-  ov = dict(SETTINGS.get('site_over') or {})
-  if new is None or json.dumps(new, sort_keys=True) == json.dumps(site_dict_base(sid), sort_keys=True):
-    ov.pop(sid, None)
-  else:
-    ov[sid] = new
-  api_settings({'site_over': ov})
-  site_over_apply()
-
-
-def _site_block_split(src):
-  """Відділяє блок SITE = {…} на початку повного коду сайту: (словник SITE | None, решта коду)."""
-  import ast
-  try:
-    tree = ast.parse(src)
-  except SyntaxError as ex:
-    raise ValueError('Помилка в рядку %s: %s' % (ex.lineno, ex.msg))
-  for nd in tree.body:
-    if isinstance(nd, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'SITE' for t in nd.targets):
-      try:
-        site = ast.literal_eval(nd.value)
-      except Exception:
-        raise ValueError('SITE має складатися лише з рядків, чисел, списків і словників')
-      lines = src.split('\n')
-      return site, '\n'.join(lines[nd.end_lineno:]).lstrip('\n')
-  return None, src
-
-
 def api_sites():
   now = time.time()
   def st(k):
@@ -4989,9 +4791,8 @@ def api_sites():
     cfg = site_cfg(sid)
     has_s, has_n = sid in SEARCHERS, sid in BROWSERS
     out.append({'id': sid, 'name': SITE_NAMES.get(sid, sid), 'kind': 'custom' if cs else 'default', 'modified': False if cs else code_modified('site:' + sid),
-                'stale': False if cs else code_stale('site:' + sid), 'icon': _icon_public(sid, (cs or {}).get('icon')),
-                'anime': (cs or {}).get('anime'),
-                'hosts': (cs or {}).get('hosts', []) if cs else _default_hosts(sid), 'scope': (cs or {}).get('scope', 'all'),
+                'stale': False if cs else code_stale('site:' + sid), 'icon': (cs or {}).get('icon'),
+                'hosts': (cs or {}).get('hosts', []), 'scope': (cs or {}).get('scope', 'all'),
                 'units': [{'fn': 'custom:' + sid, 'title': 'Код сайту', 'mod': False}] if cs else [{'fn': f, 'title': t, 'mod': f in CODE_OVR, 'stale': f in CODE_STALE} for f, t in CODE_UNITS.get('site:' + sid, [])],
                 'search': {'on': site_on(sid, 'search'), 'st': st('site:%s:search' % sid)} if has_s else None,
                 'news': {'on': site_on(sid, 'news'), 'st': st('site:%s:news' % sid)} if has_n else None,
@@ -5220,20 +5021,11 @@ def _api_key_code(b, op, key):
         dg = code_source_diag()
         dbg_log('warn', 'код «%s» недоступний: немає вихідного тексту (%s). Діагностика: %s' % (key, ', '.join(miss), json.dumps(dg, ensure_ascii=False)[:900]))
         return {'ok': True, 'key': key, 'src': '', 'missing': miss, 'diag': dg, 'modified': False, 'stale': False}
-      sb = key.startswith('site:') and key[5:] in SITE_DEFAULT
-      return {'ok': True, 'key': key, 'src': (site_head(key[5:]) + '\n' + _key_src(key)) if sb else _key_src(key), 'site_block': sb,
-              'modified': any(f in CODE_OVR for f in fns) or (sb and bool(site_over(key[5:]))), 'stale': stale}
+      return {'ok': True, 'key': key, 'src': _key_src(key), 'modified': any(f in CODE_OVR for f in fns), 'stale': stale}
     if op == 'save':
       src = str(b.get('src') or '').replace('\r\n', '\n')
       if len(src) > 400000:
         raise ValueError('Код завеликий')
-      sb = key.startswith('site:') and key[5:] in SITE_DEFAULT
-      new_site = None
-      if sb:
-        site_raw, src = _site_block_split(src)
-        if site_raw is None:
-          raise ValueError('На початку коду має бути блок SITE = {…} — він керує назвою, адресами й значком сайту')
-        new_site = _site_over_parse(key[5:], site_raw)
       parts = _split_funcs(src)
       miss = [f for f in fns if f not in parts]
       if miss:
@@ -5270,16 +5062,11 @@ def _api_key_code(b, op, key):
       for f in fns:
         CODE_STALE.pop(f, None)
       _code_save()
-      if sb:
-        _site_over_set(key[5:], new_site)
-      return {'ok': True, 'view': api_sites(), 'src': (site_head(key[5:]) + '\n' + _key_src(key)) if sb else _key_src(key), 'modified': any(f in CODE_OVR for f in fns) or (sb and bool(site_over(key[5:]))), 'stale': False}
+      return {'ok': True, 'view': api_sites(), 'src': _key_src(key), 'modified': any(f in CODE_OVR for f in fns), 'stale': False}
     if op == 'reset':
       for f in fns:
         api_site_code({'op': 'reset', 'fn': f})
-      sb = key.startswith('site:') and key[5:] in SITE_DEFAULT
-      if sb:
-        _site_over_set(key[5:], None)
-      return {'ok': True, 'view': api_sites(), 'src': (site_head(key[5:]) + '\n' + _key_src(key)) if sb else _key_src(key), 'modified': False, 'stale': False}
+      return {'ok': True, 'view': api_sites(), 'src': _key_src(key), 'modified': False, 'stale': False}
     if op == 'keepmine':
       for f in fns:
         if f in CODE_STALE:
@@ -5306,7 +5093,7 @@ def api_site_code(b):
         return {'ok': True, 'fn': fn, 'src': CUSTOM_SITES[cid]['code'], 'modified': False, 'key': 'site:' + cid}
       if op in ('save', 'reset'):
         cs = CUSTOM_SITES[cid]
-        src = custom_template(cs['name'], cs.get('scope') or 'all', cs.get('hosts'), cs.get('icon'), cs.get('anime')) if op == 'reset' else str(b.get('src') or '').replace('\r\n', '\n')
+        src = custom_template(cs['name'], cs.get('scope') or 'all', cs.get('hosts'), cs.get('icon')) if op == 'reset' else str(b.get('src') or '').replace('\r\n', '\n')
         if len(src) > 400000:
           raise ValueError('Код завеликий')
         src = src if src.endswith('\n') else src + '\n'
@@ -5400,26 +5187,17 @@ def custom_icon(name):
   return {'text': (name.strip()[:1] or '?').upper(), 'color': c1, 'color2': c2}
 
 
-def custom_template(name, scope='all', hosts=None, icon=None, anime=None):
+def custom_template(name, scope='all', hosts=None, icon=None):
   site = {'name': name, 'hosts': list(hosts or []), 'scope': scope, 'icon': icon or custom_icon(name)}
   blk = ("# ── Опис сайту. Тут задається все: назва, адреси, режим, значок. Змініть і натисніть «Зберегти» — застосується одразу.\n"
          "SITE = {\n"
          "    'name': %r,    # назва в списках (замінює ту, що ви ввели при створенні)\n"
          "    'hosts': %r,    # адреси сайту, напр. ['example.com'] — за ними програма впізнає посилання\n"
-         "    'scope': %r,    # 'all' — пошук, новинки, бібліотека; 'link' — лише за посиланням; 'anime' — прив'язаний до одного аніме (див. 'anime' нижче)\n"
+         "    'scope': %r,    # 'all' — пошук, новинки, бібліотека; 'link' — лише за посиланням\n"
          "    'icon': %r,\n"
-         "    # Логотипи значка (необов'язково): кілька варіантів — вибір у блоці сайту; 'default' — який діє, поки користувач не обрав інший ('letter' — літера).\n"
-         "    # Кожен логотип — одне з: 'svg' (текст <svg…>), 'url' (https://…) або 'data' ('data:image/png;base64,…', до 150 КБ). Додайте в 'icon':\n"
-         "    #   'logos': [{'id': 'a', 'title': 'Основний', 'svg': '<svg …>'}, {'id': 'b', 'title': 'Темний', 'url': 'https://…/logo.png'}], 'default': 'a'\n"
-         "    # 'related': False — сховати вкладку «Пов'язане» на сторінці аніме, коли цей сайт активне джерело.\n"
-         "    # Серії: у кожного елемента episodes можна додати 'preview': 'https://…jpg' — обкладинка серії.\n"
-         "    # Свій плеєр: у коді нижче можна дописати player(url, referer) → ({'360p': 'https://….mp4', '720p': '…'}, {'Referer': '…'}, {}) — для відео цього сайту (за 'hosts').\n"
-         "    # Сайт для одного аніме: scope 'anime' — без фільтра в пошуку/новинках, одразу з'являється в картці цього аніме (назви — усі, за якими його впізнати):\n"
-         "    # 'anime': {'names': ['Ван-Пис', 'One Piece'], 'url': 'https://example.com/watch/…'},\n"
          "    # Власні вкладки на сторінці аніме (до 6). type: 'comments' — коментарі, 'cards' — картки аніме; fn — ваша функція нижче.\n"
          "    # 'tabs': [{'title': 'Коментарі', 'type': 'comments', 'fn': 'comments'}, {'title': 'Рекомендовані', 'type': 'cards', 'fn': 'recommended'}],\n"
-         "%s}  # icon: text — що написано на значку (1–2 символи), color і color2 — градієнт") % (site['name'], site['hosts'], site['scope'], site['icon'],
-                                                                                  ("    'anime': %r,\n" % anime) if scope == 'anime' and anime else '')
+         "}  # icon: text — що написано на значку (1–2 символи), color і color2 — градієнт") % (site['name'], site['hosts'], site['scope'], site['icon'])
   return CUSTOM_TEMPLATE.replace('@@SITE@@', blk)
 
 
@@ -5446,22 +5224,7 @@ def _custom_meta(cid, ns):
         raise ValueError('Адреса вже використовується сайтом «%s»' % ov['name'])
     out['hosts'] = hosts
   if 'scope' in site:
-    out['scope'] = site.get('scope') if site.get('scope') in ('all', 'anime') else 'link'
-  scope = out.get('scope') or (CUSTOM_SITES.get(cid) or {}).get('scope') or 'all'
-  if scope == 'anime':  # сайт прив'язаний до одного аніме: без фільтрів у пошуку/новинках, показується прямо на цьому аніме
-    an = site.get('anime')
-    if not isinstance(an, dict):
-      raise ValueError("Для scope 'anime' потрібен SITE['anime'] = {'names': ['Назва', 'Original'], 'url': 'https://…'}")
-    names = an.get('names') if isinstance(an.get('names'), (list, tuple)) else [an.get('title') or an.get('names')]
-    names = [str(x).strip()[:120] for x in names if x and str(x).strip()][:12]
-    url = str(an.get('url') or '').strip()
-    if not names:
-      raise ValueError("SITE['anime']['names'] — вкажіть хоча б одну назву аніме (укр., ориг. — усі, за якими його можна впізнати)")
-    if not re.match(r'^https?://', url):
-      raise ValueError("SITE['anime']['url'] — адреса сторінки аніме на цьому сайті (https://…)")
-    out['anime'] = {'names': names, 'url': url}
-  else:
-    out['anime'] = None
+    out['scope'] = 'all' if site.get('scope') == 'all' else 'link'
   tabs = []
   for t in (site.get('tabs') or []):
     if not isinstance(t, dict):
@@ -5477,8 +5240,6 @@ def _custom_meta(cid, ns):
   if len(tabs) > 6:
     raise ValueError('Вкладок не може бути більше 6')
   out['tabs'] = tabs
-  if 'related' in site:
-    out['related'] = bool(site.get('related'))   # False — без вкладки «Пов'язане», коли цей сайт — активне джерело
   ic = site.get('icon')
   if isinstance(ic, dict):
     ok = lambda c: isinstance(c, str) and re.match(r'^#[0-9a-fA-F]{3,8}$', c.strip())
@@ -5486,88 +5247,7 @@ def _custom_meta(cid, ns):
     out['icon'] = {'text': str(ic.get('text') or base['text']).strip()[:2] or base['text'],
                    'color': ic['color'].strip() if ok(ic.get('color')) else base['color'],
                    'color2': ic['color2'].strip() if ok(ic.get('color2')) else (ic['color'].strip() if ok(ic.get('color')) else base['color2'])}
-    logos = _parse_logos(ic.get('logos'))
-    if logos:
-      out['icon']['logos'] = logos
-      dflt = str(ic.get('default') or '').strip()
-      out['icon']['default'] = dflt if dflt == 'letter' or dflt in [l['id'] for l in logos] else logos[0]['id']
   return out
-
-
-def _parse_logos(raw):
-  """SITE['icon']['logos']: [{'id':'a','title':'Назва','svg':'<svg…>'} | {'url':'https://…'} | {'data':'data:image/png;base64,…'}] → перевірений список."""
-  if not raw:
-    return []
-  if not isinstance(raw, (list, tuple)):
-    raise ValueError("SITE['icon']['logos'] має бути списком словників")
-  out = []
-  for i, l in enumerate(raw[:8]):
-    if not isinstance(l, dict):
-      raise ValueError("SITE['icon']['logos'][%d] має бути словником {'id', 'title', 'svg' | 'url' | 'data'}" % i)
-    lid = re.sub(r'[^A-Za-z0-9_]', '', str(l.get('id') or 'l%d' % (i + 1)))[:12] or 'l%d' % (i + 1)
-    if lid == 'letter' or any(x['id'] == lid for x in out):
-      raise ValueError("Логотип «%s»: id «%s» зайнятий (id мають бути різні, «letter» зарезервовано за літерним значком)" % (l.get('title') or i + 1, lid))
-    it = {'id': lid, 'title': str(l.get('title') or 'Логотип %d' % (i + 1)).strip()[:24]}
-    svg, url, data = l.get('svg'), l.get('url'), l.get('data')
-    if svg:
-      svg = re.sub(r'<script\b.*?</script\s*>', '', str(svg), flags=re.S | re.I)
-      if '<svg' not in svg.lower():
-        raise ValueError("Логотип «%s»: у 'svg' немає тегу <svg" % it['title'])
-      if len(svg) > 120000:
-        raise ValueError("Логотип «%s»: SVG завеликий (понад 120 КБ)" % it['title'])
-      it['svg'] = svg
-    elif url:
-      if not re.match(r'^https?://', str(url)) or len(str(url)) > 600:
-        raise ValueError("Логотип «%s»: 'url' має починатися з http(s)://" % it['title'])
-      it['url'] = str(url)
-    elif data:
-      if not re.match(r'^data:image/(png|jpeg|jpg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$', str(data)) or len(str(data)) > 200000:
-        raise ValueError("Логотип «%s»: 'data' має бути data:image/…;base64,… до 150 КБ" % it['title'])
-      it['data'] = str(data)
-    else:
-      raise ValueError("Логотип «%s»: потрібне одне з полів 'svg', 'url' або 'data'" % it['title'])
-    out.append(it)
-  return out
-
-
-def _logo_src(cid, l):
-  if l.get('builtin'):
-    return '/logo/%s/%s.svg' % (cid, l['id'])
-  if l.get('url'):
-    return '/img?u=' + quote(l['url'], safe='')
-  h = hashlib.md5((l.get('svg') or l.get('data') or '').encode()).hexdigest()[:8]
-  return '/logo/%s/%s.svg?v=%s' % (cid, l['id'], h)
-
-
-def _icon_public(cid, ic):
-  """Значок для клієнта: без важких SVG — лише адреси, за якими їх можна завантажити."""
-  if cid in SITE_DEFAULT and not isinstance(ic, dict) and site_over(cid):
-    ic = site_over(cid)['icon']   # правки значка типового сайту з його блоку SITE
-  if not isinstance(ic, dict):
-    return ic
-  out = {k: ic.get(k) for k in ('text', 'color', 'color2')}
-  if 'logos' in ic and cid in SITE_DEFAULT:
-    out['logos'] = [{'id': l['id'], 'title': l['title'], 'src': _logo_src(cid, l)} for l in ic['logos']]
-    out['default'] = ic.get('default') or 'letter'
-  elif ic.get('logos'):
-    out['logos'] = [{'id': l['id'], 'title': l['title'], 'src': _logo_src(cid, l)} for l in ic['logos']]
-    out['default'] = ic.get('default') or ic['logos'][0]['id']
-  return out
-
-
-def _custom_logo(cid, lid):
-  """Тіло й тип логотипу власного сайту для /logo/<сайт>/<id>.svg."""
-  ic = (CUSTOM_SITES.get(cid) or {}).get('icon') or ((site_over(cid) or {}).get('icon') if cid in SITE_DEFAULT else None) or {}
-  for l in ic.get('logos') or []:
-    if l['id'] != lid or l.get('builtin'):
-      continue
-    if l.get('svg'):
-      return l['svg'].encode('utf8'), 'image/svg+xml'
-    if l.get('data'):
-      m = re.match(r'^data:image/([a-z+]+);base64,(.+)$', l['data'])
-      if m:
-        return base64.b64decode(m.group(2)), 'image/' + ('svg+xml' if m.group(1) == 'svg+xml' else m.group(1))
-  return None
 
 
 def _custom_path():
@@ -5666,7 +5346,7 @@ def custom_fetch(cid, url):
   if not isinstance(d, dict):
     raise RuntimeError('episodes() має повертати словник {"title", "episodes": […]}')
   referer = 'https://%s/' % urlparse(url).netloc
-  groups, order, prevs = {}, [], {}
+  groups, order = {}, []
   for e in d.get('episodes') or []:
     try:
       num = _num(float(str(e.get('number')).replace(',', '.')))
@@ -5681,14 +5361,11 @@ def custom_fetch(cid, url):
       groups[k] = []
       order.append(k)
     groups[k].extend(pls)
-    prevs.setdefault(k, []).append(e)
   eps = []
   for (dub, num) in order:
     pls = groups[(dub, num)]
     pls.sort(key=lambda x: 0 if 'kodik' in x[0].lower() else 1)
-    prv = next((str(x.get('preview')) for x in prevs.get((dub, num), []) if x.get('preview')), None)
     eps.append({'id': f'{dub}:{num}', 'ordinal': num, 'title': '', 'links': {}, 'dubbing': dub, 'players_list': [p for p, _ in pls], 'skips': {},
-                **({'preview': prv} if prv and re.match(r'^https?://', prv) else {}),
                 'resolve': (lambda pls=pls: resolve_players(pls, referer, {}))})
   if not eps:
     raise RuntimeError('episodes() не повернула жодної серії з плеєрами')
@@ -5699,14 +5376,8 @@ def custom_fetch(cid, url):
 
 def sites_meta():
   """Усе, що клієнт має знати про набір сайтів (список для пошуку/новинок + позначки)."""
-  site_over_apply()
   custom_registry()  # видалення/повернення типових могло прийти з іншого пристрою разом із налаштуваннями
-  return [[sid, SITE_NAMES.get(sid, sid), _icon_public(sid, (CUSTOM_SITES.get(sid) or {}).get('icon')), site_state(sid)] for sid in _site_order()]
-
-
-def sites_extra():
-  """Власні сайти поза пошуком/новинками (лише за посиланням або прив'язані до аніме): клієнту потрібні їхні назви, значки й стан."""
-  return [[cid, cs['name'], _icon_public(cid, cs.get('icon')), site_state(cid)] for cid, cs in CUSTOM_SITES.items() if cid not in SITE_IDS]
+  return [[sid, SITE_NAMES.get(sid, sid), (CUSTOM_SITES.get(sid) or {}).get('icon'), site_state(sid)] for sid in _site_order()]
 
 
 def site_state(sid):
@@ -5783,7 +5454,7 @@ def api_site_manage(b):
         cs = CUSTOM_SITES[cid]
         if _lib_uses_site(cid):  # у бібліотеці лишились аніме з цього сайту — зберігаємо назву, адреси й значок
           g = dict(SETTINGS.get('site_gone') or {})
-          g[cid] = {'name': cs.get('name'), 'hosts': list(cs.get('hosts') or []), 'icon': {k: (cs.get('icon') or {}).get(k) for k in ('text', 'color', 'color2')}}
+          g[cid] = {'name': cs.get('name'), 'hosts': list(cs.get('hosts') or []), 'icon': cs.get('icon')}
           api_settings({'site_gone': g})
         CUSTOM_SITES.pop(cid, None)
         CUSTOM_NS.pop(cid, None)
@@ -5879,7 +5550,7 @@ def api_search_status(tid):
     done = True
   gsig = (len(allitems), tuple(_site_order()))
   if S_.get('gsig') != gsig:  # групування — дорога операція; рахуємо лише коли додались результати
-    S_['gsig'], S_['groups'] = gsig, _inject_bound(group_results(allitems, _site_order()))
+    S_['gsig'], S_['groups'] = gsig, group_results(allitems, _site_order())
   groups = S_['groups']
   if done and not S_.get('pre') and net_state()['state'] == 'wifi':  # перші два результати відкриються миттєво
     S_['pre'] = True
@@ -5888,17 +5559,6 @@ def api_search_status(tid):
   return {'done': done, 'q': S_['q'],
           'sites': {sid: {'name': SITE_NAMES.get(sid, sid), 'state': v['state'], 'n': len(v['items']), 'err': v['err']} for sid, v in S_['sites'].items()},
           'groups': groups}
-
-
-def _inject_bound(groups):
-  """Сайти, прив'язані до аніме, з'являються прямо в картці цього аніме в пошуку — без окремого фільтра."""
-  bs = bound_sites()
-  for g in groups if bs else []:
-    names = [g.get('title'), g.get('orig')] + [i.get('title') for i in g['items']]
-    for cid, an in bs:
-      if not any(i['site']['id'] == cid for i in g['items']) and _bound_hit(an, *names):
-        g['items'].append({'site': {'id': cid, 'name': SITE_NAMES.get(cid, cid)}, 'url': an['url'], 'title': an['names'][0], 'poster': None})
-  return groups
 
 
 def _query_variants(*names):
@@ -5975,9 +5635,6 @@ def _find_alternatives(e):
         with lock:
           found.append({'url': hit[0]['url'], 'title': hit[0]['title'], 'site': sid})
         return
-  for cid, an in bound_sites():  # сайти, прив'язані до цього аніме: пошук не потрібен — назва збігається, адреса відома
-    if cid != cur_site and cid not in have and _bound_hit(an, *names):
-      found.append({'url': an['url'], 'title': an['names'][0], 'site': cid})
   ths = [threading.Thread(target=run, args=(s,), daemon=True) for s in SITE_IDS if s != cur_site and s not in have and s in SEARCHERS and site_on(s, 'search')]
   for t in ths:
     t.start()
@@ -6317,15 +5974,8 @@ def api_browse(site, page=1, force=False):
       for u in [e.get('url')] + [s.get('url') for s in (e.get('sources') or [])]:
         if u:
           have.add(_slug_of(u))
-  bs = bound_sites()
-  res = []
-  for x in items:
-    y = {**x, 'lib': _slug_of(x['url']) in have}
-    bd = [{'site': cid, 'url': an['url'], 'title': an['names'][0]} for cid, an in bs if cid != site and _bound_hit(an, x.get('title'), x.get('orig'))]
-    if bd:
-      y['bound'] = bd
-    res.append(y)
-  return {'site': site, 'page': page, 'has_more': bool(more), 'items': res}
+  return {'site': site, 'page': page, 'has_more': bool(more),
+          'items': [{**x, 'lib': _slug_of(x['url']) in have} for x in items]}
 
 
 # ═════════════════════════ Бібліотека ═════════════════════════
@@ -6973,7 +6623,6 @@ def entry_view(key, e):
       'dubs': dubs,
       'site': site_info(e['url']),
       'tabs': (CUSTOM_SITES.get(site_info(e['url'])['id']) or {}).get('tabs') or [],
-      'no_related': (CUSTOM_SITES.get(site_info(e['url'])['id']) or {}).get('related') is False,
       'url': e['url'],
       'temp': bool(e.get('temp')),
       'preview_of': e.get('preview_of') if e.get('temp') else None,
@@ -7583,10 +7232,6 @@ def _ac_due_at(e, hours):
   now = time.time()
   iv = hours * 3600
   last = e.get('chk_ts') or 0
-  if e.get('archived') and e.get('arc_auto') and not (e.get('meta') or {}).get('fin'):
-    if now - (e.get('arc_ts') or now) > 21 * 86400:  # після трьох тижнів активних перевірок — лише раз на тиждень
-      return last + 7 * 86400
-    return last + iv  # перші три тижні — як звичайні аніме
   nx = (e.get('meta') or {}).get('next')
   nts = nx.get('ts') if isinstance(nx, dict) else None
   if nts:
@@ -8009,15 +7654,12 @@ def _set_counts(e, info):
   """YummyAnime: скільки серій озвучено кожною озвучкою (береться з відповіді сайту)."""
   try:
     if site_info(e.get('url') or '')['id'] != 'yummyani':
-      e.pop('dub_counts', None)   # лічильники озвучок — лише YummyAnime; чужі не переносимо
       return
     c = {}
     for x in info.get('eps') or []:
       c.setdefault(x.get('dubbing') or '', set()).add(x.get('ordinal'))
     if c:
       e['dub_counts'] = {d: len(v) for d, v in c.items()}
-    else:
-      e.pop('dub_counts', None)
   except Exception:
     pass
 
@@ -8223,10 +7865,7 @@ def _do_switch(kid, url):
     e['new'] = []
     e['quals'], e['previews'], e['skips'] = {}, {}, {}
     e['ep_titles'] = {str(x['ordinal']): x['title'] for x in eps if x['title']}  # назви серій — нового сайту (старі не лишаються)
-    _m0 = dict(e.get('meta') or {})
-    for k_ in ('related', 'tabs', 'no_related', 'eps_total', 'next', 'fin'):
-      _m0.pop(k_, None)   # дані конкретного сайту не переносимо на інший
-    e['meta'] = {**_m0, **{k: v for k, v in (info['meta'] or {}).items() if v}}
+    e['meta'] = {**(e.get('meta') or {}), **{k: v for k, v in (info['meta'] or {}).items() if v}}
     for k_ in ('next', 'fin', 'eps_total'):  # дані попереднього сайту (таймер наступної серії тощо) не лишаються, якщо новий сайт їх не має
       e['meta'].pop(k_, None)
       if (info['meta'] or {}).get(k_):
@@ -8454,7 +8093,7 @@ def api_check(kid, bg=False, quiet=False):
       e.pop('arc_auto', None)
     lib_save()
   if new and not e.get('temp') and not e.get('archived'):
-    notif_new(kid, e['title'], list(new), delay=bool(bg))  # ручна перевірка — повідомлення одразу; автоперевірка — із затримкою на синхронізацію
+    notif_new(kid, e['title'], list(new))
   return {'new': new}
 
 
@@ -8494,7 +8133,6 @@ def api_archive(kid, value=True, auto=False):
       _mark_all_seen(e)
       if auto:
         e['arc_auto'] = True  # такі аніме й надалі перевіряються на нові серії
-        e['arc_ts'] = time.time()
       else:
         e.pop('arc_auto', None)
     else:
@@ -9009,11 +8647,7 @@ def notif_add(typ, **kw):
           x['seen'] = False  # з'явилась ще серія — це знову «нове», pop-up доречний
           _notif_save()
           return
-    if typ == 'site' and kw.get('key'):  # однакова поломка на кількох пристроях → той самий id (6-годинне «вікно»), синхронізація зіллє дублікати
-      nid = 's' + hashlib.sha1(f"{kw['key']}|{int(time.time() // 21600)}".encode()).hexdigest()[:9]
-      if any(x['id'] == nid for x in NOTIFS):
-        return
-    elif typ == 'new' and kw.get('kid') and kw.get('eps'):  # однакове повідомлення на всіх пристроях має однаковий id — тоді воно синхронізується, а не дублюється
+    if typ == 'new' and kw.get('kid') and kw.get('eps'):  # однакове повідомлення на всіх пристроях має однаковий id — тоді воно синхронізується, а не дублюється
       nid = 'n' + hashlib.sha1(f"{kw['kid']}|{min(kw['eps'])}".encode()).hexdigest()[:9]
       if any(x['id'] == nid for x in NOTIFS):
         return
@@ -9029,70 +8663,31 @@ _NEWQ_LOCK = threading.Lock()
 _NEWQ_THR = [False]
 
 
-def _newq_path():
-  return os.path.join(BASE_DIR, 'newq.json')
-
-
-def _newq_save():  # черга затриманих повідомлень живе й на диску: якщо застосунок закрили до закінчення затримки, після запуску вони не зникнуть (викликати під _NEWQ_LOCK)
-  try:
-    d = {kid: {'t': q['t'], 'title': q['title'], 'eps': sorted(q['eps'])} for kid, q in NEWQ.items()}
-    tmp = _newq_path() + '.tmp'
-    with open(tmp, 'w', encoding='utf8') as f:
-      json.dump(d, f, ensure_ascii=False)
-    os.replace(tmp, _newq_path())
-  except Exception:
-    pass
-
-
-def newq_load():
-  try:
-    with open(_newq_path(), encoding='utf8') as f:
-      d = json.load(f)
-    with _NEWQ_LOCK:
-      for kid, q in (d or {}).items():
-        NEWQ[kid] = {'t': float(q.get('t') or 0), 'title': q.get('title') or '', 'eps': set(q.get('eps') or [])}
-      start = bool(NEWQ) and not _NEWQ_THR[0]
-      if start:
-        _NEWQ_THR[0] = True
-    if start:
-      threading.Thread(target=_newq_runner, daemon=True).start()
-  except Exception:
-    pass
-
-
-def _newq_snap():
-  """Знімок стану синхронізації для _newq_ready. Береться ДО _NEWQ_LOCK: інакше (NEWQ→SYNC_LOCK проти SYNC_LOCK→NEWQ у notif_new під синхронізацією) виходив взаємоблок, що вішав увесь сервер."""
-  try:
-    st = _sync_state()
-    peers = list(st.get('peers') or {})
-    return {'on': bool(st.get('sync') and peers), 'peers': peers, 'xbusy': bool(SYNC.get('xbusy')), 'xd': dict(SYNC.get('xdone') or {})}
-  except Exception:
-    return {'on': False, 'peers': [], 'xbusy': False, 'xd': {}}
-
-
-def _newq_ready(q, now, sn):
+def _newq_ready(q, now):
   """Можна показувати, коли синхронізація встигла принести чужі «переглянуто»: щонайменше один обмін після появи серії і жодного обміну просто зараз."""
   age = now - q['t']
   if age < 4:
     return False
   if age >= 45:  # пристрої недоступні — не тримаємо повідомлення вічно
     return True
-  if not sn['on']:
+  st = _sync_state()
+  peers = [pid for pid in st['peers']]
+  if not (st.get('sync') and peers):
     return True
-  if sn['xbusy']:
+  if SYNC.get('xbusy'):
     return False
-  return any(sn['xd'].get(pid, 0) > q['t'] for pid in sn['peers'])
+  xd = SYNC.get('xdone') or {}
+  if any(xd.get(pid, 0) > q['t'] for pid in peers):
+    return True
+  return False
 
 
 def _newq_flush():
   now = time.time()
-  sn = _newq_snap()
   with _NEWQ_LOCK:
-    ready = [(kid, q) for kid, q in NEWQ.items() if _newq_ready(q, now, sn)]
+    ready = [(kid, q) for kid, q in NEWQ.items() if _newq_ready(q, now)]
     for kid, _ in ready:
       NEWQ.pop(kid, None)
-    if ready:
-      _newq_save()
   for kid, q in ready:
     try:
       key, e = _find(kid)
@@ -9121,13 +8716,13 @@ def _newq_runner():
         return
 
 
-def notif_new(kid, title, eps, delay=True):
+def notif_new(kid, title, eps):
   """Сповіщення про нові серії не йде одразу: спершу даємо синхронізації привезти «переглянуто» з інших пристроїв (інакше після довгої відсутності сиплються старі серії)."""
   eps = list(eps or [])
   if not eps:
     return
   st = _sync_state()
-  if not delay or not (st.get('sync') and st.get('peers')):
+  if not (st.get('sync') and st.get('peers')):
     notif_add('new', kid=kid, title=title, eps=eps)
     return
   with _NEWQ_LOCK:
@@ -9136,7 +8731,6 @@ def notif_new(kid, title, eps, delay=True):
     q['title'] = title
     start = not _NEWQ_THR[0]
     _NEWQ_THR[0] = True
-    _newq_save()
   SYNC['wake'].set()
   if start:
     threading.Thread(target=_newq_runner, daemon=True).start()
@@ -9949,7 +9543,7 @@ SETTINGS = {'mobile_download': False, 'auto_skip': False, 'auto_skip_opening': T
             'auto_check': True, 'auto_check_hours': 3, 'blur_thumbs': False, 'logging': False, 'multitask': True, 'ios_player': False, 'ios_pl2': False, 'web_inapp': True, 'np_ep_cover': True, 'hide_psave': False, 'auto_arc': True, 'show_scrollbar': False,
             'bg_keep': True, 'bg_check': False, 'island': True, 'island_dl': True, 'island_check': False,
             'skip_mode': 'instant', 'vol_max': 100, 'own_vol': False, 'plain_wv': False, 'wv_reload': False, 'old_cards': False, 'pc_cursor': True, 'cursor_scale': 100, 'np_cover': 'ep', 'dub_fav': [], 'dub_prio': [], 'dub_seen': [], 'fx_style': 'blocks', 'pl_style': 'neon', 'pl_btns': 'both', 'pl_fx': True, 'dtap': True, 'dtap_pc': 'pip', 'xgest_pc': 'both', 'seek_step': 10, 'recent_min': 3, 'handoff': True, 'rc': True, 'rc_in': True, 'rc_out': True, 'dv2': False, 'dbg': False, 'dbg_remote': False, 'dbg_fab': False, 'xgest': 'both', 'client': {},
-            'site_order': ['aniliberty', 'yummyani', 'animevost', 'animru'], 'site_cfg': {}, 'site_chk': {}, 'site_gone': {}, 'site_over': {}, 'view': {}}
+            'site_order': ['aniliberty', 'yummyani', 'animevost', 'animru'], 'site_cfg': {}, 'site_chk': {}, 'site_gone': {}, 'view': {}}
 
 
 SETTINGS_DEF = __import__('copy').deepcopy(SETTINGS)
@@ -10056,7 +9650,6 @@ def api_settings(data=None):
   d['island_ok'] = bool(ISLAND_OK['v'])
   d['sites_meta'] = sites_meta()
   d['sites_gone'] = sites_gone()
-  d['sites_extra'] = sites_extra()
   return d
 
 
@@ -10857,9 +10450,6 @@ class Handler(BaseHTTPRequestHandler):
         return self._hls(p)
       if p.startswith('/logo/'):
         _, _, sid, var = (p.split('/') + ['', ''])[:4]
-        cl = _custom_logo(sid, var.replace('.svg', '')) if sid in CUSTOM_SITES or sid in SITE_DEFAULT else None
-        if cl:
-          return self._bytes(cl[0], cl[1], extra={'Cache-Control': 'public, max-age=86400', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox"})
         svg = (LOGOS.get(sid) or {}).get(var.replace('.svg', ''))
         if not svg:
           return self._json({'error': 'not found'}, 404)
@@ -10959,9 +10549,7 @@ class Handler(BaseHTTPRequestHandler):
           '/api/pstate': lambda: api_pstate(b),
           '/api/sync_dl': lambda: api_sync_dl(b.get('peer'), b.get('id'), b.get('episodes'), b.get('quality'), b.get('dub')),
           '/api/open_web': lambda: api_open_web(b.get('url'), b.get('ext')),
-          '/api/b1': lambda: (BEACON.__setitem__('b1', time.time()), {'ok': True})[1],
-          '/api/b2': lambda: (BEACON.__setitem__('b2', time.time()), {'ok': True})[1],
-          '/api/ready': lambda: (READY.__setitem__(0, time.time()), _boot_ok(), {'ok': True})[2],
+          '/api/ready': lambda: (READY.__setitem__(0, time.time()), {'ok': True})[1],
           '/api/progress': lambda: api_progress(b.get('id'), b.get('n'), b.get('t', 0)),
           '/api/download': lambda: api_download(b.get('id'), b.get('episodes') or [], b.get('quality') or '720p'),
           '/api/cancel': lambda: api_cancel(b.get('job'), b.get('kid')),
@@ -12076,14 +11664,14 @@ SYNC_LOCK = threading.RLock()
 SYNC = {'st': None, 'srv': None, 'srv_err': '', 'started': False, 'found': {}, 'pending': None, 'pair_out': None, 'gen': 0,
         'status': {}, 'inb': {}, 'wake': threading.Event(), 'scanning': 0.0, 'last_rescan': 0.0, 'pair_until': 0.0, 'last_scan': 0.0}
 SYNC_SETTINGS_KEYS = ['view', 'auto_skip', 'auto_skip_opening', 'auto_skip_ending', 'auto_next', 'auto_check', 'auto_check_hours', 'blur_thumbs',
-                      'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'auto_arc', 'skip_mode', 'vol_max', 'own_vol', 'recent_min', 'site_order', 'site_cfg', 'site_chk', 'site_gone', 'site_over', 'dub_fav', 'dub_prio', 'fx_style', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step',
+                      'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'auto_arc', 'skip_mode', 'vol_max', 'own_vol', 'recent_min', 'site_order', 'site_cfg', 'site_chk', 'site_gone', 'dub_fav', 'dub_prio', 'fx_style', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step',
                       # налаштування, яких немає на частині платформ, теж зберігаємо й передаємо — щоб при підключенні іншого пристрою вони відновились
                       'web_inapp', 'mobile_download', 'bg_keep', 'bg_check', 'island', 'island_dl', 'island_check', 'xgest', 'xgest_pc', 'pc_cursor', 'cursor_scale']
 SYNC_GROUPS = {'view': ['view', 'blur_thumbs'],
                'player': ['auto_skip', 'auto_skip_opening', 'auto_skip_ending', 'auto_next', 'skip_mode', 'vol_max', 'own_vol', 'np_ep_cover', 'np_cover', 'ios_player', 'hide_psave', 'pl_style', 'pl_btns', 'pl_fx', 'dtap', 'dtap_pc', 'seek_step'],
                'library': ['recent_min', 'auto_arc'],
                'auto': ['auto_check', 'auto_check_hours'],
-               'sites': ['site_order', 'site_cfg', 'site_chk', 'site_gone', 'site_over', 'dub_fav', 'dub_prio'],  # + власні сайти й правки коду (cx/…, co/…)
+               'sites': ['site_order', 'site_cfg', 'site_chk', 'site_gone', 'dub_fav', 'dub_prio'],  # + власні сайти й правки коду (cx/…, co/…)
                'device': ['web_inapp', 'mobile_download', 'bg_keep', 'bg_check', 'island', 'island_dl', 'island_check', 'xgest', 'xgest_pc', 'pc_cursor', 'cursor_scale'],
                'covers': []}  # covers — не налаштування, а власні обкладинки карток (передаються разом із прапорцями аніме)
 SYNC_GNAMES = list(SYNC_GROUPS)
@@ -12211,11 +11799,7 @@ def _known_max(e):
 
 def _sync_kinfo(e):
   m = e.get('meta') or {}
-  try:
-    sid_ = site_info(e.get('url') or '')['id']
-  except Exception:
-    sid_ = ''
-  return {'site': sid_, 'chk': int(e.get('chk_ts') or 0), 'known': sorted(e.get('known') or []), 'titles': {str(a): b for a, b in (e.get('ep_titles') or {}).items() if b},
+  return {'known': sorted(e.get('known') or []), 'titles': {str(a): b for a, b in (e.get('ep_titles') or {}).items() if b},
           'na': {str(n): int((e.get('new_at') or {}).get(str(n)) or 0) for n in (e.get('new') or []) if (e.get('new_at') or {}).get(str(n))},
           'quals': {d_: dict(v_) for d_, v_ in (e.get('quals') or {}).items() if v_},
           'dubs': sorted(e.get('all_dubs') or []), 'next': m.get('next'), 'desc': m.get('description') or '',
@@ -12458,7 +12042,7 @@ def _sync_apply_sites(st, k, kind, name, v):
         return False
       if not isinstance(v, dict) or not re.match(r'^c_[a-z0-9]{1,20}$', name) or not str(v.get('code') or '').strip():
         return False
-      new = {'id': name, 'name': str(v.get('name') or name)[:40], 'hosts': _hosts_of(' '.join(v.get('hosts') or [])), 'scope': v.get('scope') if v.get('scope') in ('all', 'anime') else 'link',
+      new = {'id': name, 'name': str(v.get('name') or name)[:40], 'hosts': _hosts_of(' '.join(v.get('hosts') or [])), 'scope': 'all' if v.get('scope') == 'all' else 'link',
              'icon': v.get('icon') if isinstance(v.get('icon'), dict) else custom_icon(str(v.get('name') or '?')), 'code': str(v['code'])}
       if name in CUSTOM_SITES and _cx_val(CUSTOM_SITES[name]) == _cx_val(new):
         last[k] = _cx_hash(_cx_val(new))
@@ -12629,19 +12213,8 @@ def _sync_apply_one(st, k, r):
   if kind == 'k':
     if not isinstance(v, dict):
       return False
-    try:  # інший пристрій дивиться це аніме на іншому сайті — його серії/озвучки/мета не зливаємо (різні сайти мають різні набори)
-      if v.get('site') and v['site'] != site_info(e.get('url') or '')['id']:
-        return False
-    except Exception:
-      pass
     added, changed_ = [], False
     with LOCK:
-      try:  # інший пристрій недавно перевіряв це аніме — не дублюємо автоперевірку (наступна — за звичайним інтервалом від його перевірки)
-        rc_ = float(v.get('chk') or 0)
-        if rc_ > (e.get('chk_ts') or 0) and rc_ <= time.time() + 60:
-          e['chk_ts'] = rc_
-      except Exception:
-        pass
       old = set(e.get('known') or [])
       rk = []
       for x in v.get('known') or []:
@@ -14715,9 +14288,6 @@ def ignore_sigpipe():
     pass
 
 
-BOOT_STEP = ['початок']  # app.py показує BOOT_STEP[0], якщо запуск затягнувся
-
-
 def start():
   """Запускає сервер у фоні. Повторний запуск у тому ж блокноті перезапускає його."""
   ignore_sigpipe()
@@ -14730,15 +14300,12 @@ def start():
     except Exception:
       pass
   os.makedirs(BASE_DIR, exist_ok=True)
-  BOOT_STEP[0] = 'lib_load()'
   lib_load()
   try:
     _cover_rand_all()
   except Exception:
     pass
-  BOOT_STEP[0] = '_heal_folders()'
   _heal_folders()
-  BOOT_STEP[0] = 'settings_load()'
   settings_load()
   if SETTINGS.get('dbg'):
     dbg_install()
@@ -14750,57 +14317,32 @@ def start():
     _apply_multitask()
   except Exception:
     pass
-  BOOT_STEP[0] = 'notifs_load()'
   notifs_load()
-  BOOT_STEP[0] = 'newq_load()'
-  _bp = os.path.join(BASE_DIR, 'boot.pending')
-  if os.path.exists(_bp):  # попередній запуск не дійшов до «сторінка намалювалась» — не чіпаємо черги, що з'явилися нещодавно
-    try:
-      os.replace(_newq_path(), _newq_path() + '.bad')
-    except Exception:
-      pass
-    dbg_log('err', 'попередній запуск не завершився — чергу затриманих повідомлень скинуто')
-  else:
-    newq_load()
-  try:
-    open(_bp, 'w').write(str(time.time()))
-  except Exception:
-    pass
-  BOOT_STEP[0] = 'sites_state_load()'
   sites_state_load()
-  BOOT_STEP[0] = 'code_load()'
   code_load()
   try:
     if not code_source_diag()['ok']:
       dbg_log('warn', 'Вихідний код сайтів недоступний (у збірці немає srccopy/anime_app.py) — перегляд коду порожній. Перезберіть ПК-версію з оновленим .github/workflows/build-pc.yml. Діагностика: ' + json.dumps(code_source_diag(), ensure_ascii=False)[:700])
   except Exception:
     pass
-  BOOT_STEP[0] = 'custom_load()'
   custom_load()
-  BOOT_STEP[0] = 'site_over_apply()'
-  site_over_apply()
   try:
     site_gone_prune()
   except Exception:
     pass
-  BOOT_STEP[0] = '_jobs_load()'
   _jobs_load()
-  BOOT_STEP[0] = 'crash_init()'
   crash_init()
   _sweep_tmp()
   tmp_sweep(0)
-  BOOT_STEP[0] = 'server = _Server((HOST, PORT), Handler)'
   server = _Server((HOST, PORT), Handler)
   g['_app_server'] = server
   _SRV['srv'] = server
   _SRV['th'] = threading.Thread(target=server.serve_forever, daemon=True)
   _SRV['th'].start()
   try:
-    BOOT_STEP[0] = '_sync_boot()'
     _sync_boot()
   except Exception:
     pass
-  BOOT_STEP[0] = 'watchdog_start()'
   watchdog_start()
   threading.Thread(target=_meta_refresh_loop, daemon=True).start()
   threading.Thread(target=_thumb_gc, daemon=True).start()
