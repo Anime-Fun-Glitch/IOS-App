@@ -39,6 +39,13 @@ PC_KEY = ''  # у ПК-версії: випадковий ключ запуск�
 HOST = '127.0.0.1'
 INDEX_SERVED = [0.0]
 PULSE = [0.0]  # останній «пульс» сторінки (JS живий): якщо застосунок активний, а пульсу нема — WebView завис, обгортка його перезавантажить
+def _boot_ok():
+  try:
+    os.remove(os.path.join(BASE_DIR, 'boot.pending'))
+  except Exception:
+    pass
+
+
 READY = [0.0]  # коли сторінка вперше намалювалась (сигнал для iPhone-обгортки)
 IOS_APP = False  # true, коли працює всередині iPhone-застосунку (див. app.py): тоді сторінка сама враховує вирізи екрана
 PC_APP = False  # true, коли працює всередині ПК-застосунку (вікно WebView2, див. pc/): сторінка вмикає режим ПК (data-pc)
@@ -9036,29 +9043,35 @@ def newq_load():
     pass
 
 
-def _newq_ready(q, now):
+def _newq_snap():
+  """Знімок стану синхронізації для _newq_ready. Береться ДО _NEWQ_LOCK: інакше (NEWQ→SYNC_LOCK проти SYNC_LOCK→NEWQ у notif_new під синхронізацією) виходив взаємоблок, що вішав увесь сервер."""
+  try:
+    st = _sync_state()
+    peers = list(st.get('peers') or {})
+    return {'on': bool(st.get('sync') and peers), 'peers': peers, 'xbusy': bool(SYNC.get('xbusy')), 'xd': dict(SYNC.get('xdone') or {})}
+  except Exception:
+    return {'on': False, 'peers': [], 'xbusy': False, 'xd': {}}
+
+
+def _newq_ready(q, now, sn):
   """Можна показувати, коли синхронізація встигла принести чужі «переглянуто»: щонайменше один обмін після появи серії і жодного обміну просто зараз."""
   age = now - q['t']
   if age < 4:
     return False
   if age >= 45:  # пристрої недоступні — не тримаємо повідомлення вічно
     return True
-  st = _sync_state()
-  peers = [pid for pid in st['peers']]
-  if not (st.get('sync') and peers):
+  if not sn['on']:
     return True
-  if SYNC.get('xbusy'):
+  if sn['xbusy']:
     return False
-  xd = SYNC.get('xdone') or {}
-  if any(xd.get(pid, 0) > q['t'] for pid in peers):
-    return True
-  return False
+  return any(sn['xd'].get(pid, 0) > q['t'] for pid in sn['peers'])
 
 
 def _newq_flush():
   now = time.time()
+  sn = _newq_snap()
   with _NEWQ_LOCK:
-    ready = [(kid, q) for kid, q in NEWQ.items() if _newq_ready(q, now)]
+    ready = [(kid, q) for kid, q in NEWQ.items() if _newq_ready(q, now, sn)]
     for kid, _ in ready:
       NEWQ.pop(kid, None)
     if ready:
@@ -10929,7 +10942,7 @@ class Handler(BaseHTTPRequestHandler):
           '/api/pstate': lambda: api_pstate(b),
           '/api/sync_dl': lambda: api_sync_dl(b.get('peer'), b.get('id'), b.get('episodes'), b.get('quality'), b.get('dub')),
           '/api/open_web': lambda: api_open_web(b.get('url'), b.get('ext')),
-          '/api/ready': lambda: (READY.__setitem__(0, time.time()), {'ok': True})[1],
+          '/api/ready': lambda: (READY.__setitem__(0, time.time()), _boot_ok(), {'ok': True})[2],
           '/api/progress': lambda: api_progress(b.get('id'), b.get('n'), b.get('t', 0)),
           '/api/download': lambda: api_download(b.get('id'), b.get('episodes') or [], b.get('quality') or '720p'),
           '/api/cancel': lambda: api_cancel(b.get('job'), b.get('kid')),
@@ -14721,7 +14734,19 @@ def start():
   BOOT_STEP[0] = 'notifs_load()'
   notifs_load()
   BOOT_STEP[0] = 'newq_load()'
-  newq_load()
+  _bp = os.path.join(BASE_DIR, 'boot.pending')
+  if os.path.exists(_bp):  # попередній запуск не дійшов до «сторінка намалювалась» — не чіпаємо черги, що з'явилися нещодавно
+    try:
+      os.replace(_newq_path(), _newq_path() + '.bad')
+    except Exception:
+      pass
+    dbg_log('err', 'попередній запуск не завершився — чергу затриманих повідомлень скинуто')
+  else:
+    newq_load()
+  try:
+    open(_bp, 'w').write(str(time.time()))
+  except Exception:
+    pass
   BOOT_STEP[0] = 'sites_state_load()'
   sites_state_load()
   BOOT_STEP[0] = 'code_load()'
