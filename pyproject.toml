@@ -20,7 +20,7 @@ sources = ["src/anisyns"]
 requires = ["requests"]
 
 [tool.briefcase.app.anisyns.iOS]
-requires = ["toga-iOS", "pillow"]
+requires = ["toga-iOS==0.5.7", "rubicon-objc<0.6.0", "pillow"]  # toga 0.6.0 (08.12.2026) ламає запуск — версію зафіксовано
 info."UIFileSharingEnabled" = true
 info."NSLocalNetworkUsageDescription" = "AniSyns шукає ваші інші пристрої в локальній мережі, щоб синхронізувати бібліотеку."
 info."LSSupportsOpeningDocumentsInPlace" = true

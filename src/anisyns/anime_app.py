@@ -38,31 +38,7 @@ PORT = 8765
 PC_KEY = ''  # у ПК-версії: випадковий ключ запуску; без нього (cookie / заголовок / ?k=) сервер відповідає 403, тож у браузері програму відкрити не можна
 HOST = '127.0.0.1'
 INDEX_SERVED = [0.0]
-BEACON = {}
-
-
-def boot_report():
-  """Текстовий звіт, де застряг запуск: крок start(), віддана сторінка, сигнали JS і стеки всіх потоків Python."""
-  import traceback as _tb
-  t = time.time()
-  out = ['крок start(): ' + str(BOOT_STEP[0]),
-         'сторінку віддано: ' + (('%.1f с тому' % (t - INDEX_SERVED[0])) if INDEX_SERVED[0] else 'НІ'),
-         'JS b1 (початок скрипта): ' + (('%.1f с тому' % (t - BEACON['b1'])) if BEACON.get('b1') else 'НІ'),
-         'JS b2 (кінець скрипта): ' + (('%.1f с тому' % (t - BEACON['b2'])) if BEACON.get('b2') else 'НІ'),
-         'ready: ' + (('%.1f с тому' % (t - READY[0])) if READY[0] else 'НІ'), '']
-  names = {th.ident: th.name for th in threading.enumerate()}
-  for tid, fr in sys._current_frames().items():
-    out.append('── потік ' + str(names.get(tid, tid)))
-    out.extend(x.rstrip() for x in _tb.format_stack(fr)[-6:])
-  return '\n'.join(out)[:6000]
 PULSE = [0.0]  # останній «пульс» сторінки (JS живий): якщо застосунок активний, а пульсу нема — WebView завис, обгортка його перезавантажить
-def _boot_ok():
-  try:
-    os.remove(os.path.join(BASE_DIR, 'boot.pending'))
-  except Exception:
-    pass
-
-
 READY = [0.0]  # коли сторінка вперше намалювалась (сигнал для iPhone-обгортки)
 IOS_APP = False  # true, коли працює всередині iPhone-застосунку (див. app.py): тоді сторінка сама враховує вирізи екрана
 PC_APP = False  # true, коли працює всередині ПК-застосунку (вікно WebView2, див. pc/): сторінка вмикає режим ПК (data-pc)
@@ -10959,9 +10935,7 @@ class Handler(BaseHTTPRequestHandler):
           '/api/pstate': lambda: api_pstate(b),
           '/api/sync_dl': lambda: api_sync_dl(b.get('peer'), b.get('id'), b.get('episodes'), b.get('quality'), b.get('dub')),
           '/api/open_web': lambda: api_open_web(b.get('url'), b.get('ext')),
-          '/api/b1': lambda: (BEACON.__setitem__('b1', time.time()), {'ok': True})[1],
-          '/api/b2': lambda: (BEACON.__setitem__('b2', time.time()), {'ok': True})[1],
-          '/api/ready': lambda: (READY.__setitem__(0, time.time()), _boot_ok(), {'ok': True})[2],
+          '/api/ready': lambda: (READY.__setitem__(0, time.time()), {'ok': True})[1],
           '/api/progress': lambda: api_progress(b.get('id'), b.get('n'), b.get('t', 0)),
           '/api/download': lambda: api_download(b.get('id'), b.get('episodes') or [], b.get('quality') or '720p'),
           '/api/cancel': lambda: api_cancel(b.get('job'), b.get('kid')),
@@ -14715,7 +14689,6 @@ def ignore_sigpipe():
     pass
 
 
-BOOT_STEP = ['початок']  # app.py показує BOOT_STEP[0], якщо запуск затягнувся
 
 
 def start():
@@ -14730,15 +14703,12 @@ def start():
     except Exception:
       pass
   os.makedirs(BASE_DIR, exist_ok=True)
-  BOOT_STEP[0] = 'lib_load()'
   lib_load()
   try:
     _cover_rand_all()
   except Exception:
     pass
-  BOOT_STEP[0] = '_heal_folders()'
   _heal_folders()
-  BOOT_STEP[0] = 'settings_load()'
   settings_load()
   if SETTINGS.get('dbg'):
     dbg_install()
@@ -14750,57 +14720,34 @@ def start():
     _apply_multitask()
   except Exception:
     pass
-  BOOT_STEP[0] = 'notifs_load()'
   notifs_load()
-  BOOT_STEP[0] = 'newq_load()'
-  _bp = os.path.join(BASE_DIR, 'boot.pending')
-  if os.path.exists(_bp):  # попередній запуск не дійшов до «сторінка намалювалась» — не чіпаємо черги, що з'явилися нещодавно
-    try:
-      os.replace(_newq_path(), _newq_path() + '.bad')
-    except Exception:
-      pass
-    dbg_log('err', 'попередній запуск не завершився — чергу затриманих повідомлень скинуто')
-  else:
-    newq_load()
-  try:
-    open(_bp, 'w').write(str(time.time()))
-  except Exception:
-    pass
-  BOOT_STEP[0] = 'sites_state_load()'
+  newq_load()
   sites_state_load()
-  BOOT_STEP[0] = 'code_load()'
   code_load()
   try:
     if not code_source_diag()['ok']:
       dbg_log('warn', 'Вихідний код сайтів недоступний (у збірці немає srccopy/anime_app.py) — перегляд коду порожній. Перезберіть ПК-версію з оновленим .github/workflows/build-pc.yml. Діагностика: ' + json.dumps(code_source_diag(), ensure_ascii=False)[:700])
   except Exception:
     pass
-  BOOT_STEP[0] = 'custom_load()'
   custom_load()
-  BOOT_STEP[0] = 'site_over_apply()'
   site_over_apply()
   try:
     site_gone_prune()
   except Exception:
     pass
-  BOOT_STEP[0] = '_jobs_load()'
   _jobs_load()
-  BOOT_STEP[0] = 'crash_init()'
   crash_init()
   _sweep_tmp()
   tmp_sweep(0)
-  BOOT_STEP[0] = 'server = _Server((HOST, PORT), Handler)'
   server = _Server((HOST, PORT), Handler)
   g['_app_server'] = server
   _SRV['srv'] = server
   _SRV['th'] = threading.Thread(target=server.serve_forever, daemon=True)
   _SRV['th'].start()
   try:
-    BOOT_STEP[0] = '_sync_boot()'
     _sync_boot()
   except Exception:
     pass
-  BOOT_STEP[0] = 'watchdog_start()'
   watchdog_start()
   threading.Thread(target=_meta_refresh_loop, daemon=True).start()
   threading.Thread(target=_thumb_gc, daemon=True).start()
@@ -15159,6 +15106,7 @@ body.pl{overflow:hidden!important}
 .stx-edo{align-items:stretch;justify-content:center;padding:0}
 .stx-ed{width:100%;max-width:1100px;height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--s1,#171923);padding:14px 14px calc(12px + env(safe-area-inset-bottom,0px));gap:8px;overflow:auto;animation:stxu .22s cubic-bezier(.2,.8,.2,1)}
 @media (min-width:760px){.stx-edo{align-items:center;padding:3vh 0}.stx-ed{height:min(92vh,980px);border-radius:22px}}
+.stx-head{margin:0 0 8px;padding:10px 14px;border-radius:12px;background:#ffffff08;border:1px dashed #ffffff22;color:var(--mu);font:12px/1.55 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
 .stx-ed .stx-sh-hd{margin:0}.stx-ed .stx-sh-hd span{display:block;margin-top:3px}.stx-ed code{font:12px ui-monospace,Menlo,Consolas,monospace;background:#ffffff0f;padding:1px 6px;border-radius:6px;color:var(--fg,#e8e9ef)}
 .stx-ed .stx-sh-hd>div>span{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:5px}.stx-ed .stx-sh-hd>div>span .stx-kind{margin:0}
 .stx-ing{display:inline;color:#ffc15e;font-size:12px}
@@ -15222,7 +15170,20 @@ body.pl{overflow:hidden!important}
 .stx-deadc,.stx-offc{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-start;margin:10px 12px;padding:12px;border-radius:14px;background:rgba(255,90,100,.11);border:1px solid rgba(255,90,100,.4)}
 .stx-deadc>.i,.stx-offc>.i{width:20px;height:20px;flex:none;color:#ff6b78;margin-top:1px}.stx-deadc>div,.stx-offc>div{flex:1;min-width:180px}
 .stx-deadc b,.stx-offc b{display:block;font-size:14px;margin-bottom:3px}.stx-deadc span,.stx-offc span{display:block;font-size:12.5px;color:var(--mu);line-height:1.45}
-.stx-deadc .btn{margin-left:32px}.stx-offc{background:rgba(255,180,84,.09);border-color:rgba(255,180,84,.38)}.stx-offc>.i{color:#ffb454}
+.stx-deadc .btn{margin-left:32px}
+/* вимкнений сайт — крижано-синій вигляд (на відміну від червоного «не працює») */
+.stx-offc{background:linear-gradient(135deg,rgba(90,168,255,.14),rgba(90,168,255,.05));border-color:rgba(90,168,255,.45)}.stx-offc>.i{color:#6db3ff}
+.stx-card.stx-dis{background:linear-gradient(135deg,rgba(90,168,255,.09),transparent 55%),var(--s1,#171923);border-color:rgba(90,168,255,.5)}
+.stx-card.stx-dis .stx-hdb{opacity:.82;background:repeating-linear-gradient(135deg,rgba(90,168,255,.07) 0 10px,transparent 10px 20px)}
+.stx-card.stx-dis .stx-mk{position:relative;filter:grayscale(.9);box-shadow:0 0 0 2px #5aa8ff}
+.stx-card.stx-dis .stx-mk::after{content:'II';position:absolute;right:-6px;top:-6px;width:16px;height:16px;border-radius:50%;background:#4a98f0;color:#fff;font:800 9px/16px system-ui,sans-serif;text-align:center;letter-spacing:-1px}
+.card.soff .poster::before{background:linear-gradient(180deg,rgba(80,160,255,.28),rgba(20,50,130,.6))}
+.card.soff .poster::after{border-color:rgba(110,180,255,.95)}
+.card.sdead0.soff .poster::before{background:repeating-linear-gradient(135deg,transparent 0 9px,rgba(0,0,0,.2) 9px 18px),linear-gradient(180deg,rgba(18,48,120,.62),rgba(5,14,44,.86))}
+.card.soff .sdx{background:rgba(60,140,240,.9)}
+.site.sdd.sdo{box-shadow:0 0 0 2px #5aa8ff}
+.sdb.off{background:rgba(90,168,255,.11);border-color:rgba(90,168,255,.42)}.sdb.off>.i{color:#6db3ff}
+.cmdead.off{border-color:rgba(90,168,255,.5);background:repeating-linear-gradient(135deg,rgba(90,168,255,.06) 0 12px,transparent 12px 24px)}.cmdead.off .cmdx{background:rgba(90,168,255,.16);color:#6db3ff;box-shadow:0 0 0 6px rgba(90,168,255,.07)}
 .stx-ico{padding:12px 16px 8px}.stx-icopts{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;margin-top:10px}
 .stx-io{display:flex;flex-direction:column;align-items:center;gap:7px;padding:12px 6px 9px;border-radius:14px;border:1.5px solid #ffffff14;background:#ffffff08;color:inherit;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:border-color .15s,background .15s,transform .12s}
 .stx-io .site{width:40px;height:40px;border-radius:12px;font-size:16px}.stx-io:hover{background:#ffffff10}.stx-io:active{transform:scale(.97)}
@@ -15243,7 +15204,7 @@ body.pl{overflow:hidden!important}
 body.stxov .back-d{z-index:2600}body.stxov #toast{z-index:2700}
 .stx-ed{padding-top:calc(14px + max(env(safe-area-inset-top,0px),var(--top,0px)))}
 .stx-hsw{flex:none;margin:0 4px 0 8px}
-.stx-card.stx-dis .stx-hdb{opacity:.55}.stx-card.stx-dis{border-color:transparent}
+
 .stx-mini.off{color:var(--mu)}.stx-mini.off .stx-dot{background:#7c8aa5}
 .stx-wh{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 4px;padding:9px 12px;border-radius:12px;background:#ffc15e14;border:1px solid #ffc15e40;font-size:13px}
 .stx-hl{background:#ffc15e26;box-shadow:inset 3px 0 0 #ffc15e}
@@ -15640,9 +15601,14 @@ body.pressing,body.pressing *{-webkit-user-select:none!important;user-select:non
 .nlist{display:flex;flex-direction:column;gap:6px;max-height:62vh;overflow-y:auto;margin:0 -4px;padding:0 4px}
 .ntf{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:0;background:var(--s1);color:inherit;font:inherit;border-radius:14px;padding:11px 12px;cursor:pointer;opacity:.62}
 .ntf.un{opacity:1;background:#8b7bff22;box-shadow:inset 0 0 0 1px #8b7bff55}
-.ntf .nic{flex:none;width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:var(--s2);color:var(--ac2)}
-.ntf.un .nic{background:var(--ac);color:#fff}
+.ntf .nic{--nbg:var(--s2);flex:none;width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:var(--nbg);color:var(--ac2)}
+.ntf.un .nic{--nbg:var(--ac);background:var(--nbg);color:#fff}
 .ntf .nic .i{width:18px;height:18px}
+.ntf.nerr .nic{--nbg:#3a2029;background:var(--nbg);color:#ff6b78}
+.ntf.nerr.un{background:#ff5d6c1a;box-shadow:inset 0 0 0 1px #ff5d6c66}
+.ntf.nerr.un .nic{--nbg:#ff5d6c;background:var(--nbg);color:#fff}
+.ntf.nerr .ndot{background:#ff5d6c;box-shadow:0 0 8px #ff5d6c}
+.ntf.nerr .nic .i{width:21px;height:21px}
 .ntf .ntx{flex:1;min-width:0}.ntf .ntx b{display:block;font-size:14.5px;line-height:1.25}.ntf .ntx span{display:block;font-size:12.5px;color:var(--mu);margin-top:2px}
 .ntf .ndot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--ac2);box-shadow:0 0 8px var(--ac2)}
 .nempty{text-align:center;color:var(--mu);padding:30px 0}
@@ -16187,6 +16153,7 @@ button:active,.card:active,.btn:active,.ib:active,#tabs a:active,.dchip:active{t
 .site.other{background:#4a4f6a}
 .lgopt.dis{opacity:.4;pointer-events:none}
 .site.lg,.site.lg.yummyani,.site.lg.aniliberty,.site.lg.animru,.site.lg.animevost{background:#12141cd9;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);padding:0;overflow:hidden;place-items:stretch}
+.site.lg.lgc{background:#12141cd9!important;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);padding:0;overflow:hidden;place-items:stretch}
 .site.lg img{width:76%;height:76%;justify-self:center;align-self:center;object-fit:contain;display:block;pointer-events:none}
 .site.lg.animevost img{width:96%;height:96%}
 .card .site{position:absolute;top:8px;right:8px;width:24px;height:24px;border-radius:8px;font-size:10.5px;box-shadow:0 2px 8px #0008;z-index:2}
@@ -16993,6 +16960,10 @@ const ICONS = {
   spark: '<path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/>',
   alert: '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.5"/>',
   error: '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/>',
+  siteerr: '<mask id="mkse1" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/><path d="m9 9 6 6M15 9l-6 6" stroke="#000" stroke-width="5.6" stroke-linecap="round"/></mask><g mask="url(#mkse1)"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18"/></g><path d="m9 9 6 6M15 9l-6 6" stroke-width="2.4"/>',
+  siteerr2: '<mask id="mkse2" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/><circle cx="17.6" cy="17.6" r="6.6" fill="#2c2c2c"/></mask><g mask="url(#mkse2)"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18"/></g><circle cx="17.6" cy="17.6" r="4.2"/><path d="m15.9 15.9 3.4 3.4M19.3 15.9l-3.4 3.4"/>',
+  plscreen: '<rect x="2.5" y="4.5" width="19" height="13" rx="3"/><path d="M10 8.6v4.8l4-2.4z" fill="currentColor"/><path d="M12 20.5v.01M7 20.5h2M15 20.5h2"/><circle cx="19" cy="6" r="3.2" fill="currentColor" stroke="none"/>',
+  plerr: '<rect x="2.5" y="4.5" width="19" height="13" rx="3"/><path d="m9.7 8.2 4.6 4.6M14.3 8.2l-4.6 4.6"/><path d="M12 20.5v.01M7 20.5h2M15 20.5h2"/><circle cx="19" cy="6" r="3.2" fill="currentColor" stroke="none"/>',
   ok: '<circle cx="12" cy="12" r="9"/><path d="m8 12.5 3 3 5-6"/>',
   plug: '<path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/>',
   hourglass: '<path d="M6 3h12M6 21h12"/><path d="M7 3v3a5 5 0 0 0 10 0V3M7 21v-3a5 5 0 0 1 10 0v3"/>',
@@ -17067,6 +17038,7 @@ async function loadLib(quiet) {
   S._libSig = sig; S.items = j.items; S.tmp = j.tmp || []; S.ffmpeg = j.ffmpeg; S.libLoaded = true;
   if (S.reorder && !LAY.busy) layCommit();
   try { sessionStorage.setItem('libCache', JSON.stringify({items: S.items, tmp: S.tmp, ffmpeg: S.ffmpeg})); } catch (e) {}
+  try { S.items.forEach(arcCheck); } catch (e) {}  // аніме, що стали «завершеними» самі (минув час без нових серій), теж потрапляють у «Переглянуте»
   if (quiet !== true) render();
 }
 const item = id => S.items.find(x => x.id === id) || S.tmp.find(x => x.id === id);
@@ -17458,7 +17430,7 @@ const siteDead = id => siteState(id) !== 'ok';
 const itemDead = it => !!(it && it.site && siteDead(it.site.id));
 function cardDead(it, G) {  // червона обкладинка: сайт аніме недоступний; без скачаних серій — ще й приглушена
   const ms = G ? G.m : [it]; if (!ms.length || !ms.every(itemDead)) return '';
-  return ' sdead' + (ms.every(x => !(x.stats && x.stats.downloaded)) ? ' sdead0' : '');
+  return ' sdead' + (ms.every(x => siteState(x.site.id) === 'off') ? ' soff' : '') + (ms.every(x => !(x.stats && x.stats.downloaded)) ? ' sdead0' : '');
 }
 function cardDeadBadge(it, G) {
   const m = (G ? G.m : [it])[0]; if (!cardDead(it, G)) return '';
@@ -17469,14 +17441,17 @@ let SITES_SIG = '';
 function sitesSync() {  // список сайтів приходить із сервера: типові (крім видалених) + власні
   const m = S.set && S.set.sites_meta; if (!Array.isArray(m) || !m.length) return;
   const g = Array.isArray(S.set.sites_gone) ? S.set.sites_gone : [];
-  const sig = JSON.stringify([m, g]); if (sig === SITES_SIG) return; SITES_SIG = sig;
+  const ex = Array.isArray(S.set.sites_extra) ? S.set.sites_extra : [];
+  const sig = JSON.stringify([m, g, ex]); if (sig === SITES_SIG) return; SITES_SIG = sig;
   SITE_LIST.splice(0, SITE_LIST.length, ...m.map(x => [x[0], x[1]]));
-  Object.keys(SITE_STATE).forEach(k => delete SITE_STATE[k]); m.forEach(x => { SITE_STATE[x[0]] = x[3] || 'ok'; });
+  Object.keys(SITE_STATE).forEach(k => delete SITE_STATE[k]); m.concat(ex).forEach(x => { SITE_STATE[x[0]] = x[3] || 'ok'; });
+  Object.keys(CUSTOM_LOGOS).forEach(k => delete CUSTOM_LOGOS[k]);
   SITE_GONE.splice(0, SITE_GONE.length, ...g.map(x => [x[0], x[1]]));
   let css = '';
-  m.concat(g).forEach(([id, nm, ic]) => {
+  m.concat(ex, g).forEach(([id, nm, ic]) => {
     if (ic && ic.text) {  // власний сайт: значок задається в коді сайту (SITE.icon)
       SITE_MARK[id] = ic.text;
+      if (Array.isArray(ic.logos)) CUSTOM_LOGOS[id] = {logos: ic.logos, def: ic.default || (ic.logos[0] || {id: 'letter'}).id};
       const c1 = /^#[0-9a-f]{3,8}$/i.test(ic.color || '') ? ic.color : '#7c8aa5', c2 = /^#[0-9a-f]{3,8}$/i.test(ic.color2 || '') ? ic.color2 : c1;
       css += `.site.${id}{background:linear-gradient(135deg,${c1},${c2})!important}`;
     } else if (!SITE_MARK[id] || /^c_/.test(id)) SITE_MARK[id] = (String(nm).trim().slice(0, 1) || '?').toUpperCase();
@@ -17630,6 +17605,8 @@ function nwMix(ss, Ds) {  // Mix: стабільний список — нові
   ss.forEach((id, j) => { const L = Ds[j].items; for (let i = M.n[id]; i < L.length; i++) nwPut(M, L[i]); M.n[id] = L.length; });
   return M.out;
 }
+const nwSitesOf = x => { const a = x.sites || [x.site]; return a.concat((x.bound || []).map(b => b.site).filter(id => !a.includes(id))); };
+const nwSrcsOf = x => { const a = x.srcs || [{url: x.url, title: x.title}]; return a.concat((x.bound || []).filter(b => !a.some(y => normU(y.url) === normU(b.url))).map(b => ({url: b.url, title: b.title}))); };
 function nwPut(M, x) {
   const ks = nwKeys(x); let o = null;
   for (const k of ks) { const c = M.idx[k]; if (c && !(c.year && x.year && String(c.year) !== String(x.year))) { o = c; break; } }
@@ -17642,6 +17619,7 @@ function nwPut(M, x) {
     if (!o.rating && x.rating) o.rating = x.rating;
     if (x.lib) o.lib = true;
   } else { o = {...x, sites: [x.site], srcs: [{url: x.url, title: x.title}]}; M.out.push(o); }
+  (x.bound || []).forEach(b => { if (!o.sites.includes(b.site)) { o.sites.push(b.site); o.srcs.push({url: b.url, title: b.title}); } });
   ks.forEach(k => { if (!M.idx[k]) M.idx[k] = o; });
 }
 function nwD() {  // зведений стан поточного вигляду (для Mix — злитий список з усіх сайтів, однакові аніме об'єднані)
@@ -17658,7 +17636,7 @@ function nwFilterCount() { const f = S.nw.f; return (f.year ? 1 : 0) + (f.type ?
 function nwVisible(D) {
   const f = S.nw.f;
   let list = D.items.map((x, i) => ({x, i})).filter(({x}) =>
-    (!f.year || String(x.year) === f.year) && (!f.type || x.type === f.type) && (!f.genre || (x.genres || []).includes(f.genre)) && (!f.hide || !(x.lib || inLib(x.srcs || [x]))));
+    (!f.year || String(x.year) === f.year) && (!f.type || x.type === f.type) && (!f.genre || (x.genres || []).includes(f.genre)) && (!f.hide || !(x.lib || inLib(nwSrcsOf(x)))));
   if (f.sort === 'year') list.sort((a, b) => (b.x.year || 0) - (a.x.year || 0));
   else if (f.sort === 'title') list.sort((a, b) => a.x.title.localeCompare(b.x.title, 'uk'));
   else if (f.sort === 'rating') list.sort((a, b) => (b.x.rating || 0) - (a.x.rating || 0));
@@ -17698,12 +17676,12 @@ function nwResHTML() {
   if (bad.length && !D.loading) h += `<p class="hint" style="padding:0 16px">Не вдалось: ${esc(bad.join('; '))}</p>`;
   if (!vis.length) h += `<div class="empty" style="padding:40px 30px"><h2>Нічого не підійшло</h2><p>${D.more ? 'У завантаженому немає збігів. Можна підвантажити ще сторінки або змінити фільтри.' : 'Змініть або скиньте фільтри.'}</p></div>`;
   else h += `<div class="grid">` + vis.slice(0, lim).map(({x, i}) => {
-    const lib = x.lib || inLib(x.srcs || [x]);
+    const lib = x.lib || inLib(nwSrcsOf(x));
     return `<div class="card sr" id="nc${nwHash(x.srcs ? x.srcs[0].url : x.url)}" data-act="bopen" data-i="${i}">
       <div class="poster">
         <span>${esc((x.title || '?')[0])}</span>
         ${x.poster ? `<img class="pi${pSeen(x.poster)}" decoding="async" alt="" data-o="${esc(x.poster)}" data-s="/img?u=${encodeURIComponent(x.poster)}" onload="pLd(this)" onerror="imgErr(this)">` : ''}
-        <div class="sicons">${(x.sites || [x.site]).map(id => siteIcon({id, name: (SITE_LIST.find(y => y[0] === id) || [id, id])[1]})).join('')}</div>
+        <div class="sicons">${nwSitesOf(x).map(id => siteIcon({id, name: (SITE_LIST.find(y => y[0] === id) || [id, id])[1]})).join('')}</div>
         ${lib ? `<span class="inlib">${ico('check')}У бібліотеці</span>` : ''}
         <div class="grad"></div>
         <div class="ct"><div class="t">${esc(x.title)}</div><div class="s">${esc([x.type, x.year, x.info].filter(Boolean).join(' · '))}</div></div>
@@ -17791,7 +17769,7 @@ async function pollAC(kick) {
     if (prev && j.seq !== prev.seq) {
       await loadLib();
       const f = (j.found || []).slice(-Math.max(1, j.seq - prev.seq));
-      toastNewEps(f, l => 'Нові серії: ' + l.map(x => x.title + ' — ' + x.new.join(', ')).join('; ').slice(0, 140));
+      pollNotifs();  // pop-up — лише коли повідомлення справді з'явилось (після затримки на синхронізацію), а не одразу після перевірки
     }
     const st = $('#acstat'); if (st) st.textContent = acStat();
     acBtnSync();
@@ -17875,10 +17853,12 @@ function stxDeadHTML(s) {
 }
 function stxIconRow(s) {  // значок сайту: зараз обраний і альтернативи — наочно
   const id = s.id, nm = s.name, c = siteIconCfg(id);
-  if (s.kind === 'custom') return `<div class="stx-row"><div class="stx-rt"><b>Значок</b><span>Задається в коді сайту: SITE.icon (текст і кольори)</span></div>${siteIconRaw(id, nm, false, 'a', ' stx-icp')}</div>`;
-  const opts = [['letter', siteIconRaw(id, nm, false, 'a'), 'Літера']].concat(LOGO_OK[id] ? (ICON_VARS[id] || []).map(([v, t]) => [v, siteIconRaw(id, nm, true, v), t]) : []);
-  const cur = !c.logo || !LOGO_OK[id] ? 'letter' : c.v;
-  return `<div class="stx-ico"><div class="stx-rt"><b>Значок</b><span>Так сайт виглядає в бібліотеці, пошуку й списках</span></div>
+  const CL = CUSTOM_LOGOS[id];
+  if (s.kind === 'custom' && !CL) return `<div class="stx-row"><div class="stx-rt"><b>Значок</b><span>Літера на кольоровому тлі з SITE['icon']. Щоб додати логотипи (з вибором тут) — допишіть в SITE['icon'] список 'logos': [{'id': 'a', 'title': 'Назва', 'svg': '<svg…>' / 'url': 'https://…' / 'data': 'data:image/png;base64,…'}] і 'default'</span></div>${siteIconRaw(id, nm, false, 'a', ' stx-icp')}</div>`;
+  const opts = [['letter', siteIconRaw(id, nm, false, 'a'), 'Літера']].concat(logoVars(id).map(([v, t]) => [v, siteIconRaw(id, nm, true, v), t + (CL && CL.def === v ? ' · типовий' : '')]));
+  if (CL && CL.def === 'letter') opts[0][2] = 'Літера · типовий';
+  const cur = !c.logo || !logoVars(id).length ? 'letter' : c.v;
+  return `<div class="stx-ico"><div class="stx-rt"><b>Значок</b><span>${CL ? 'Варіанти задано в коді сайту; обраний видно в бібліотеці, пошуку й списках' : 'Так сайт виглядає в бібліотеці, пошуку й списках'}</span></div>
     <div class="stx-icopts" role="radiogroup" aria-label="Значок сайту">${opts.map(([m, ic, t]) => `<button class="stx-io${cur === m ? ' on' : ''}" role="radio" aria-checked="${cur === m}" data-act="stxico" data-id="${esc(id)}" data-m="${esc(m)}">${ic}<span>${esc(t)}</span></button>`).join('')}</div></div>`;
 }
 function stxSyncState() {  // стан «не працює» для бібліотеки: усі відомі перевірки пошуку/новинок сайту провалені
@@ -17905,10 +17885,11 @@ function stxSiteCard(s) {
       <label class="sw stx-sw stx-hsw" title="${s.off ? 'Увімкнути' : 'Вимкнути'} сайт"><input type="checkbox" data-stx="en" data-k="${s.id}" ${s.off ? '' : 'checked'} aria-label="Сайт «${esc(s.name)}» увімкнено"></label>
       <button class="stx-ib${busy ? ' busy' : ''}" data-act="stxchk" data-k="site:${s.id}" aria-label="Перевірити ${esc(s.name)}" title="Перевірити сайт і його плеєри">${ico('refresh')}</button></header>
     <div class="stx-fold"><div><div class="stx-body">
-      ${isDead ? stxDeadHTML(s) : s.off ? `<div class="stx-offc">${ico('alert')}<div><b>Сайт вимкнено</b><span>Його немає в пошуку, новинках і виборі основного сайту; аніме з нього в бібліотеці позначено червоним. Внутрішні перемикачі нижче збережено як були.</span></div></div>` : ''}
+      ${isDead ? stxDeadHTML(s) : s.off ? `<div class="stx-offc">${ico('alert')}<div><b>Сайт вимкнено</b><span>Його немає в пошуку, новинках і виборі основного сайту; аніме з нього в бібліотеці позначено синім. Внутрішні перемикачі нижче збережено як були.</span></div></div>` : ''}
       ${stxIconRow(s)}
+      ${!custom && (s.hosts || []).length ? `<div class="stx-row"><div class="stx-rt"><b>Назва й адреси</b><span>${esc(s.name)} · ${esc((s.hosts || []).join(', '))} — програма впізнає за ними посилання; змінюються в «Код» (блок SITE зверху)</span></div></div>` : ''}
       ${custom && !(s.hosts || []).length ? `<div class="stx-row"><div class="stx-rt"><b>Адреси не задано</b><span>У коді, у блоці SITE, допишіть hosts: ['example.com'] — тоді програма впізнає посилання цього сайту</span></div></div>` : ''}
-      ${custom && s.scope === 'link' ? `<div class="stx-row"><div class="stx-rt"><b>Лише за посиланням</b><span>Не показується в пошуку й новинках. Працює, коли додати аніме з адреси: ${esc((s.hosts || []).join(', '))}</span></div></div>` : `
+      ${custom && s.scope === 'anime' ? `<div class="stx-row"><div class="stx-rt"><b>Прив'язаний до аніме</b><span>${esc(((s.anime || {}).names || [])[0] || '')} — без фільтрів у пошуку й новинках: сайт одразу з'являється в картці цього аніме (в пошуку, новинках, бібліотеці). Назви для впізнавання: ${esc(((s.anime || {}).names || []).join(' · '))}</span></div></div>` : custom && s.scope === 'link' ? `<div class="stx-row"><div class="stx-rt"><b>Лише за посиланням</b><span>Не показується в пошуку й новинках. Працює, коли додати аніме з адреси: ${esc((s.hosts || []).join(', '))}</span></div></div>` : `
       ${s.search ? row('site:' + s.id + ':search', 'search', 'Пошук', 'Показувати сайт у результатах пошуку') : `<div class="stx-row dis"><div class="stx-rt"><b>Пошук</b><span>${custom ? 'У коді немає функції search(q)' : 'Недоступно'}</span></div></div>`}
       ${s.news ? row('site:' + s.id + ':news', 'news', 'Новинки', 'Каталог онгоїнгів на вкладці «Новинки»') : `<div class="stx-row dis"><div class="stx-rt"><b>Новинки</b><span>${custom ? 'У коді немає функції browse(page)' : 'Сайт не має каталогу'}</span></div></div>`}`}
       <div class="stx-row"><div class="stx-rt"><b>Регулярна перевірка</b><span>Перевіряти цей сайт за розкладом і повідомляти про збої</span></div>${stxSw(s.id, 'auto', s.auto, 'Регулярна перевірка: ' + s.name)}</div>
@@ -18121,7 +18102,7 @@ function stxEdHTML() {
     ${E.stale ? `<div class="stx-stale" role="status"><b>Типовий код оновився разом із програмою</b><span>Нова версія вже діє. Ваша стара правка відкладена, щоб не затіняти виправлення. Показано нову типову версію.</span><div class="stx-act"><button class="btn sm" data-act="stxkeep">${ico('refresh')} Повернути мою правку</button><button class="btn sm dng" data-act="stxdrop">${ico('trash')} Відкинути мою</button></div></div>` : ''}
     ${E.err ? `<div class="stx-eerr" role="alert">${esc(E.err)}</div>` : ''}
     ${dirty ? '<div class="stx-dirty">Є незбережені зміни</div>' : ''}
-    <div class="stx-cw">${body}</div>
+    <div class="stx-cw">${E.head ? `<pre class="stx-head" aria-label="Опис сайту (лише для читання)">${esc(E.head)}</pre>` : ''}${body}</div>
     ${errHtml}
   </div></div>`;
 }
@@ -18143,7 +18124,7 @@ async function stxEdLeave() {  // true — можна йти далі (змін�
 }
 async function stxEdLoad(fn) {
   const E = S.stx.ed; E.fn = fn; E.loading = true; E.edit = false; E.draft = null; E.err = ''; stxPaint();
-  try { const r = await api('/api/site_code', stxEdBody(E, {op: 'get'})); if (S.stx.ed !== E || E.fn !== fn) return; E.src = r.src; E.stale = !!r.stale; E.missing = r.missing ? r : null; E.loading = false; }
+  try { const r = await api('/api/site_code', stxEdBody(E, {op: 'get'})); if (S.stx.ed !== E || E.fn !== fn) return; E.src = r.src; E.head = r.head || ''; E.stale = !!r.stale; E.missing = r.missing ? r : null; E.loading = false; }
   catch (e) { E.loading = false; E.src = ''; E.err = 'Не вдалося завантажити код: ' + (e.message || e); }
   stxPaint();
   if (E.goFn && !E.missing) setTimeout(() => stxEdShowFn(E), 60);
@@ -18247,6 +18228,11 @@ function settingsHTML() {
          ['seasonOnly', 'Лише номер сезону', '«Сезон N» над назвою.'], ['site', 'Значок сайту', 'Де йде аніме.'],
          ['stats', 'Прогрес і розмір', 'Переглянуто, скачано, озвучка.'], ['badge', 'Позначка нових серій', 'Бейдж із кількістю.'], ['gtitle', 'Назви груп', 'Підпис на стопці груп.']].map(lvRow).join('')}
       <div class="row"><div class="tx"><b>Колонок у сітці</b></div><div class="pch">${[2, 3].map(n => `<button data-act="lvcols" data-v="${n}" class="${S.view.cols === n ? 'on' : ''}">${n}</button>`).join('')}</div></div>
+      <div class="lvsub">Бібліотека</div>
+      <div class="row"><div class="tx"><b>Недавній перегляд</b><span class="d">Нагору списку — після стількох хвилин перегляду.</span></div>
+        ${stSel('recent_min', Number(S.set.recent_min == null ? 3 : S.set.recent_min), [[0, 'Одразу'], [3, '3 хв'], [10, '10 хв'], [20, '20 хв']], 'Недавній перегляд')}</div>
+      <div class="row"><div class="tx"><b>Переглянуте — автоматично</b><span class="d">Коли аніме завершене й усі серії переглянуто.</span></div>
+        <label class="sw"><input type="checkbox" data-set="auto_arc" ${S.set.auto_arc !== false ? 'checked' : ''}></label></div>
       <div class="lvsub">Серії</div>
       <div class="row"><div class="tx"><b>«Скачано на інших пристроях»</b><span class="d">Вигляд відомостей на блоках серій (стиль «як у пульті»). Показується, лише коли серія є на іншому підключеному пристрої.</span></div><div class="stsel"><select id="pdsel" aria-label="Вигляд">${PDES_OPTS.map(([k, n]) => `<option value="${k}"${PDES() === k ? ' selected' : ''}>${n}</option>`).join('')}</select></div></div>
       <div class="row"><div class="tx"><b>Розмивати скріншоти серій</b><span class="d">Захист від спойлерів у картках серій.</span></div><label class="sw"><input type="checkbox" data-set="blur_thumbs" ${S.set.blur_thumbs ? 'checked' : ''}></label></div>
@@ -18282,10 +18268,6 @@ function settingsHTML() {
       ${ovRow}
       <div class="row"><div class="tx"><b>Екран блокування</b><span class="d">Обкладинка: аніме, серія чи останній кадр перегляду.</span></div>
         ${stSel('np_cover', npCover(), [['anime', 'Аніме'], ['ep', 'Серія'], ['last', 'Останній кадр']], 'Обкладинка на екрані блокування')}</div>
-      <div class="row"><div class="tx"><b>Недавній перегляд</b><span class="d">Нагору списку — після стількох хвилин перегляду.</span></div>
-        ${stSel('recent_min', Number(S.set.recent_min == null ? 3 : S.set.recent_min), [[0, 'Одразу'], [3, '3 хв'], [10, '10 хв'], [20, '20 хв']], 'Недавній перегляд')}</div>
-      <div class="row"><div class="tx"><b>Переглянуте — автоматично</b><span class="d">Коли аніме завершене й усі серії переглянуто.</span></div>
-        <label class="sw"><input type="checkbox" data-set="auto_arc" ${S.set.auto_arc !== false ? 'checked' : ''}></label></div>
       <div class="row"><div class="tx"><b>Сховати «Зберегти для аніме»</b><span class="d">Зміни озвучки й якості діють лише на сеанс.</span></div>
         <label class="sw"><input type="checkbox" data-set="hide_psave" ${S.set.hide_psave === true ? 'checked' : ''}></label></div>
       <div class="row"><div class="tx"><b>Подвійний ${PC_APP ? 'клік' : 'тап'} по краю</b><span class="d">${PC_APP ? 'Лівий чи правий край: −/+10 с. Оберіть, де це працює.' : 'Лівий чи правий край плеєра: −/+10 с.'}</span></div>
@@ -18453,6 +18435,24 @@ function ago(ts) {
   return Math.round(d / 86400) + ' дн тому';
 }
 S.notifs = {items: [], unread: 0};
+const NPOPPED = new Set();
+async function notifSeenFor(kids) {  // ручна перевірка вже показала власний toast — окремий pop-up про ці ж серії не потрібен
+  try {
+    const j = await api('/api/notifs'), ids = (j.items || []).filter(x => x.type === 'new' && !x.seen && kids.includes(x.kid)).map(x => x.id);
+    ids.forEach(i => NPOPPED.add(i));
+    if (ids.length) S.notifs = await api('/api/notifs_seen', {ids});
+  } catch (e) {}
+}
+function notifPop(j) {  // pop-up про нові серії: показуємо, коли повідомлення вже існує, ще не прочитане й не «побачене»; у фоні — не відмічаємо, покажемо після повернення
+  if (document.hidden) return;
+  const fresh = (j.items || []).filter(x => x.type === 'new' && !x.seen && !x.read && !NPOPPED.has(x.id));
+  if (!fresh.length) return;
+  fresh.forEach(x => NPOPPED.add(x.id));
+  const one = x => (x.title || '') + ' — ' + (x.eps || []).slice(0, 6).join(', ');
+  toast(fresh.length === 1 ? 'Вийшла нова серія: ' + one(fresh[0]) : 'Нові серії: ' + fresh.map(one).join('; ').slice(0, 140), false, 'spark');
+  api('/api/notifs_seen', {ids: fresh.map(x => x.id)}).then(r => { S.notifs = r; }).catch(() => {});
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => { try { pollNotifs(); } catch (e) {} }, 400); });
 function notifFresh(j) {  // з'явилось нове повідомлення про серію — карточки в бібліотеці (33/34, тег «Нова») треба оновити
   const ids = new Set((S.notifs.items || []).map(x => x.id));
   return (j.items || []).some(x => !ids.has(x.id) && x.type === 'new');
@@ -18475,6 +18475,7 @@ async function pollNotifs() {
   try {
     const j = await api('/api/notifs'), old = S.notifs.unread, fresh = notifFresh(j);
     S.notifs = j;
+    notifPop(j);
     if (fresh) loadLib('vis').catch(() => {});
     if (S.sheet && S.sheet.kind === 'notifs') renderSheet();
     else if (old !== j.unread && route().name === 'home' && !S.sheet && !S.reorder) render();
@@ -18489,7 +18490,7 @@ function notifBadge() {  // значок на дзвіночку оновлює�
 }
 setInterval(async () => {  // повідомлення синхронізуються між пристроями — значок має не відставати
   if (document.hidden) return;
-  try { const j = await api('/api/notifs'); if (j.unread !== S.notifs.unread || (j.items || []).length !== (S.notifs.items || []).length) { const fresh = notifFresh(j); S.notifs = j; if (fresh) loadLib('vis').catch(() => {}); if (S.sheet && S.sheet.kind === 'notifs') renderSheet(); notifBadge(); } } catch (e) {}
+  try { const j = await api('/api/notifs'); if (j.unread !== S.notifs.unread || (j.items || []).length !== (S.notifs.items || []).length) { const fresh = notifFresh(j); S.notifs = j; notifPop(j); if (fresh) loadLib('vis').catch(() => {}); if (S.sheet && S.sheet.kind === 'notifs') renderSheet(); notifBadge(); } } catch (e) {}
 }, 3000);
 setInterval(async () => {  // завантаження можуть початися самі (команда з іншого пристрою) — підхоплюємо без ручного відкриття списку
   if (document.hidden || pollTimer) return;
@@ -18513,8 +18514,9 @@ function notifsHTML() {
       t = 'Завантаження завершено' + (x.devid && S.sync && x.devid !== S.sync.id && x.dev ? ' на «' + x.dev + '»' : '');
       d = [x.count ? 'скачано ' + epsW(x.count) : '', x.bytes ? fmtSize(x.bytes) : '', x.secs ? 'за ' + fmtDur(x.secs) : '', x.err ? 'помилок: ' + x.err : ''].filter(Boolean).join(' · ') + ' · ' + ago(x.ts);
     }
-    return `<button class="ntf${x.read ? '' : ' un'}" data-act="nopen" data-id="${x.id}" ${x.type === 'site' ? 'data-site="1"' : ''} data-kid="${esc(x.kid || '')}" data-ep="${esc((x.eps || [])[0] ?? '')}">
-      <i class="nic">${ico(x.type === 'new' ? 'spark' : x.type === 'site' ? 'alert' : 'download')}</i><div class="ntx"><b>${t}</b><span>${esc(d)}</span></div>${x.read ? '' : '<i class="ndot"></i>'}</button>`;
+    const sub = x.type === 'site' ? (x.sub || ((x.key || '').startsWith('player:') ? 'player' : 'site')) : '';
+    return `<button class="ntf${x.read ? '' : ' un'}${x.type === 'site' ? ' nerr n_' + sub : ''}" data-act="nopen" data-id="${x.id}" ${x.type === 'site' ? 'data-site="1"' : ''} data-kid="${esc(x.kid || '')}" data-ep="${esc((x.eps || [])[0] ?? '')}">
+      <i class="nic">${ico(x.type === 'new' ? 'spark' : x.type === 'site' ? (sub === 'player' ? 'plerr' : 'siteerr') : 'download')}</i><div class="ntx"><b>${t}</b><span>${esc(d)}</span></div>${x.read ? '' : '<i class="ndot"></i>'}</button>`;
   };
   return `<div class="nh"><h3>Повідомлення</h3><button class="btn sm" data-act="nreadall" ${n.unread ? '' : 'disabled'}>${ico('check')} Прочитати все</button></div>
     ${items.some(x => x.read) ? `<div style="padding:0 0 8px"><button class="btn sm" data-act="nclear" style="width:100%">${ico('trash')} Очистити прочитані (${items.filter(x => x.read).length})</button></div>` : ''}
@@ -18571,20 +18573,31 @@ function homeHTML() {
 }
 
 const ICON_VARS = {animevost: [['a', 'Лисиця'], ['b', 'Знак']], aniliberty: [['red', 'Червоний'], ['purple', 'Фіолетовий']], yummyani: [['a', 'Логотип']], animru: [['a', 'Логотип']]};
+const CUSTOM_LOGOS = {};  // власні сайти з логотипами в коді: id → {logos: [{id, title, src}], def}
+const logoVars = id => CUSTOM_LOGOS[id] ? CUSTOM_LOGOS[id].logos.map(l => [l.id, l.title]) : (LOGO_OK[id] ? (ICON_VARS[id] || []) : []);
 function siteIconCfg(id) {  // значок налаштовується в блоці сайту (site_cfg.<id>.icon); старі глобальні налаштування — запасний варіант
   const c = (((S.set && S.set.site_cfg) || {})[id] || {}).icon || {}, V = S.view || {};
+  const CL = CUSTOM_LOGOS[id];
+  if (CL && !CL.logos.length) return {logo: false, v: 'a'};
+  if (CL) {  // власний сайт: вибір користувача, інакше типовий варіант із коду сайту
+    const ok = CL.logos.some(l => l.id === c.v);
+    const logo = c.logo !== undefined ? !!c.logo : CL.def !== 'letter';
+    return {logo, v: ok ? c.v : (CL.def !== 'letter' ? CL.def : CL.logos[0].id)};
+  }
   const def = id === 'animevost' ? (V.logoVost === 'b' ? 'b' : 'a') : id === 'aniliberty' ? (V.logoLib === 'purple' ? 'purple' : 'red') : 'a';
   const vs = (ICON_VARS[id] || []).map(x => x[0]);
   return {logo: c.logo !== undefined ? !!c.logo : V.logo !== false, v: vs.includes(c.v) ? c.v : def};
 }
 function siteIconRaw(id, name, logo, v, extra) {
   const nm = esc(name || '');
+  const CL = CUSTOM_LOGOS[id], cl = CL && logo ? CL.logos.find(l => l.id === v) : null;
+  if (cl) return `<span class="site lg lgc ${id}${extra || ''}" title="${nm}"><img src="${esc(cl.src)}" alt="" draggable="false"></span>`;
   if (logo && LOGO_OK[id]) return `<span class="site lg ${id}${extra || ''}" title="${nm}"><img src="/logo/${id}/${v}.svg" alt="" draggable="false"></span>`;
   return `<span class="site ${id}${extra || ''}" title="${nm}">${esc(SITE_MARK[id] || String(name || '?')[0].toUpperCase())}</span>`;
 }
 function siteIcon(site) {
   const id = (site && site.id) || 'other', c = siteIconCfg(id);
-  return siteIconRaw(id, site && site.name, c.logo, c.v, siteDead(id) ? ' sdd' : '');
+  return siteIconRaw(id, site && site.name, c.logo, c.v, siteDead(id) ? (siteState(id) === 'off' ? ' sdd sdo' : ' sdd') : '');
 }
 const LOGO_OK = {yummyani: 1, aniliberty: 1, animru: 1, animevost: 1};
 
@@ -18818,7 +18831,7 @@ function detailHTML(id) {
   const sel = S.sel.size, sm = S.selMode;
   const dlN = dlActiveN();
   const cardsMode = epMode() === 'cards', rmMode = epMode() === 'rm';
-    const rc = relCounts(it), hasRel = rc.ord + rc.sim + rc.rec > 0;
+    const rc = relCounts(it), hasRel = !it.no_related && rc.ord + rc.sim + rc.rec > 0;
   const canCm = !!(it.site && ['yummyani', 'aniliberty', 'animru', 'animevost'].includes(it.site.id));
   const xts = it.tabs || [];
   if (S.dtab.startsWith('x:') ? !xts.some(t => 'x:' + t.id === S.dtab) : S.dtab === 'cm' ? !canCm : (!(hasRel || canCm || xts.length) || (S.dtab === 'sim' && !rc.sim) || (S.dtab === 'rec' && !rc.rec) || (S.dtab === 'ord' && !rc.ord))) S.dtab = 'eps';
@@ -20424,7 +20437,7 @@ const A = {
   },
   async bopen(el) {
     const x = nwD().items[Number(el.dataset.i)]; if (!x) return;
-    const srcs = x.srcs || [{url: x.url, title: x.title}];
+    const srcs = nwSrcsOf(x);
     await openAnime(srcs[0].url, x.title, nwSite() !== 'mix', srcs);  // обрано сайт — дивимось саме його, запис бібліотеки не змінюємо
   },
   libtab(el) { S.libTab = el.dataset.t; render(); },
@@ -20541,19 +20554,21 @@ const A = {
       const j = await api('/api/check', {id: r.id});
       await loadLib();
       toast(j.new.length ? 'Нові серії: ' + j.new.join(', ') : 'Нових серій немає', false, j.new.length ? 'spark' : 'ok');
+      if (j.new.length) notifSeenFor([r.id]);
     });
   },
   async checkall() {
     if (S.checking || !S.items.length) return;
     if (S.ac && S.ac.running) { toast('Автооновлення вже триває…', false, 'refresh'); return; }
     S.checking = true; render();
-    const found = [];
+    const found = [], fk = [];
     for (const it of S.items.filter(x => !x.archived)) {
-      try { const j = await api('/api/check', {id: it.id}); if (j.new.length) found.push(`${it.title}: ${j.new.join(', ')}`); }
+      try { const j = await api('/api/check', {id: it.id}); if (j.new.length) { found.push(`${it.title}: ${j.new.join(', ')}`); fk.push(it.id); } }
       catch (e) { toast(it.title + ': ' + e.message, true); }
     }
     S.checking = false; await loadLib();
     toast(found.length ? found.join(' · ') : 'Нових серій немає', false, found.length ? 'spark' : 'ok');
+    if (fk.length) notifSeenFor(fk);
   },
   more() { S.descOpen = !S.descOpen; render(); },
   poster(el) { openPoster(el.dataset.src); },
@@ -20879,7 +20894,7 @@ S.arcPend = new Set((() => { try { return JSON.parse(localStorage.getItem('arcPe
 function arcSave() { try { localStorage.setItem('arcPend', JSON.stringify([...S.arcPend])); } catch (e) {} }
 function arcFinal(it) {  // упевнені, що серій більше не буде: сайт каже «вийшло повністю», немає таймера й вийшли всі заплановані серії
   const m = it.meta || {};
-  return (m.fin === true || ((it.quiet || 0) >= 14 && it.episodes.length < 60)) && !m.next && (!m.eps_total || it.episodes.length >= m.eps_total);  // сайт не завжди каже «вийшло повністю» — тоді 2 тижні без нових серій; якщо серія таки вийде, аніме саме повернеться в бібліотеку
+  return !m.next && (!m.eps_total || it.episodes.length >= m.eps_total);  // нових серій не чекаємо (немає таймера, вийшли всі заплановані) — одразу в «Переглянуте»; якщо сайт не каже «вийшло повністю», аніме ще довго перевіряється на нові серії й саме повертається в бібліотеку
 }
 function arcDone(it) { return !!(it && !it.temp && !it.no_arc && !it.archived && S.set.auto_arc !== false && it.episodes && it.episodes.length && it.episodes.every(e => e.watched) && arcFinal(it)); }
 function arcCheck(it) {
@@ -21237,7 +21252,7 @@ function cardRes(c) {
 }
 function cardRes0(c) {
   if (c.dataset.act === 'openres') { const v = S.search.vis && S.search.vis[Number(c.dataset.g)]; if (!v) return null; return {title: S.search.sel.size ? v.its[0].title : v.g.title, srcs: v.g.items.map(x => ({url: x.url, title: x.title})), explicit: S.search.sel.size > 0}; }
-  if (c.dataset.act === 'bopen') { const x = nwD().items[Number(c.dataset.i)]; if (!x) return null; return {title: x.title, srcs: x.srcs || [{url: x.url, title: x.title}], explicit: nwSite() !== 'mix'}; }
+  if (c.dataset.act === 'bopen') { const x = nwD().items[Number(c.dataset.i)]; if (!x) return null; return {title: x.title, srcs: nwSrcsOf(x), explicit: nwSite() !== 'mix'}; }
   return null;
 }
 document.addEventListener('pointerdown', ev => {
@@ -21843,11 +21858,12 @@ V.addEventListener('loadstart', () => { if (appAway()) HIDLOAD = true; });
 function awayBack() {
   if (document.hidden) return;
   nxResume();
+  if (S.cur && !V.paused && IOS_APP) { WD.fstuck = 1; WD.nud = 0; WD.f = -1; }  // після повернення з фону стежимо, чи оновлюються кадри
   if (HIDLOAD && S.cur) {
     HIDLOAD = false;
     setTimeout(() => {
       if (!S.cur || V.paused || V.seeking || V.webkitDisplayingFullscreen) return;
-      try { P.prog = true; setTimeout(() => { P.prog = false; }, 800); V.currentTime = Math.max(0, V.currentTime - 1.5); } catch (e) {}  // невелика перемотка «розштовхує» картинку
+      seekNudge('відео завантажилось у фоні');  // мінімальна перемотка «розштовхує» картинку (без відкату)
     }, 350);
   }
 }
@@ -22091,7 +22107,7 @@ setInterval(() => {
     if (WD.stuck >= 9 && CURSRC.type !== 'file') { WD.stuck = 0; silentReattach('час стоїть 9 с'); }
   } else WD.stuck = 0;
   if (WD.fstuck && f >= 0) {  // після перемотки/старту звук іде, а кадри не змінюються
-    if (WD.f >= 0 && f <= WD.f && V.readyState >= 3 && t > WD.t + 0.2) { if (++WD.fstuck >= 3) { WD.fstuck = 0; seekNudge('кадри не оновлюються, звук іде'); } } else if (f > WD.f) WD.fstuck = 0;
+    if (WD.f >= 0 && f <= WD.f && V.readyState >= 3 && t > WD.t + 0.2) { if (++WD.fstuck >= 3) { seekNudge('кадри не оновлюються, звук іде'); WD.fstuck = 1; if (++WD.nud >= 2) { WD.nud = 0; WD.fstuck = 0; silentReattach('кадри стоять, звук іде'); } } } else if (f > WD.f) { WD.fstuck = 0; WD.nud = 0; }
   }
   WD.t = t; WD.f = f;
 }, 1000);
@@ -22310,15 +22326,22 @@ V.addEventListener('seeking', () => {
 V.addEventListener('pause', () => { smuteOff(); audDuck(true); });
 ['playing', 'play'].forEach(ev => V.addEventListener(ev, () => { if (AUD && AUD.duck && !V.seeking && !SMUT) audDuck(false); }));
 ['touchend', 'pointerup', 'click'].forEach(ev => document.addEventListener(ev, () => { if (AUD && AUD.ctx.state !== 'running' && S.cur && !V.paused) { try { AUD.ctx.resume().catch(() => {}); } catch (e) {} } }, {passive: true, capture: true}));  // iOS пускає resume() лише з жесту
+let RS_HID = 0, AUDR_T = 0, AUDR_H = 0;
+document.addEventListener('visibilitychange', () => { if (document.hidden) AUDR_H = Date.now(); });
 function audRescue() {  // після повернення з фону аудіосесія/AudioContext iOS буває «перервана» — піднімаємо звук без перезапуску програми
   try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
   try { if (AUD && AUD.ctx.state !== 'running') AUD.ctx.resume().catch(() => {}); } catch (e) {}
   if (!S.cur || V.paused) return;
+  setTimeout(() => { try { if (AUD && AUD.ctx.state !== 'running') AUD.ctx.resume().catch(() => {}); } catch (e) {} }, 900);
+  // «порожня» перемотка перезапускає аудіоконвеєр iOS — але лише після справжньої відсутності у фоні, один раз (раніше вона спрацьовувала тричі на кожне згортання й давала заїкання/відкат; на ПК не потрібна зовсім)
+  if (!IOS_APP || !AUDR_H || Date.now() - AUDR_H < 5000 || Date.now() - AUDR_T < 6000) return;
+  AUDR_T = Date.now(); AUDR_H = 0;
+  const t0 = V.currentTime;
   setTimeout(() => {
     if (!S.cur || V.paused || V.seeking || V.webkitDisplayingFullscreen) return;
-    try { P.prog = true; setTimeout(() => { P.prog = false; }, 800); V.currentTime = V.currentTime; } catch (e) {}  // «порожня» перемотка перезапускає аудіоконвеєр
-  }, 400);
-  setTimeout(() => { try { if (AUD && AUD.ctx.state !== 'running') AUD.ctx.resume().catch(() => {}); } catch (e) {} }, 900);
+    if (V.currentTime - t0 > 0.6 && vfr() !== WD.f) return;  // відео іде нормально — не чіпаємо
+    try { P.prog = true; setTimeout(() => { P.prog = false; }, 800); V.currentTime = V.currentTime; } catch (e) {}
+  }, 1200);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) audRescue(); });
 function ghostFix() {  // після розгортання застосунку прибираємо залишкові анімації/зсуви карток (накладання)
@@ -22331,7 +22354,6 @@ window.addEventListener('pageshow', audRescue);
 
 /* iOS: після 5–10 хв у фоні WebView інколи «живий» (анімації, відео), але тачі мертві: залишився стан жесту / невидимий шар / зависла прокрутка.
    При поверненні скидаємо ВЕСЬ тимчасовий стан, прибираємо чужі шари над сторінкою й змушуємо WebKit перерахувати hit-test. Лише iOS — ПК не чіпаємо. */
-let RS_HID = 0;
 function resumeHeal(why) {
   if (!IOS_APP) return;
   try { clearTimeout(DR.timer); DR.timer = null; DR.pid = null; DR.aux = null; if (DR.on) drEnd(); } catch (e) {}
@@ -22370,6 +22392,52 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pageshow', () => { if (IOS_APP) setTimeout(() => resumeHeal('show'), 120); });
 window.addEventListener('focus', () => { if (IOS_APP && RS_HID && Date.now() - RS_HID > 20000) setTimeout(() => resumeHeal('focus'), 120); });
+/* детектор «мертвих тачів» (iOS): після повернення з фону 2 хв стежимо, чи за дотиком іде клік/дія. 3 дотики підряд без жодної реакції — лікуємо (resumeHeal) і пишемо в лог, що було під пальцем */
+const TD = {until: 0, t: 0, dead: 0, heal: 0};
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { TD.until = Date.now() + 120000; TD.dead = 0; } });
+document.addEventListener('touchstart', ev => {
+  if (!IOS_APP || Date.now() > TD.until) return;
+  TD.t = Date.now(); TD.x = ev.touches[0] && ev.touches[0].clientX; TD.y = ev.touches[0] && ev.touches[0].clientY; TD.moved = false;
+  clearTimeout(TD.tm);
+  TD.tm = setTimeout(() => {
+    if (TD.moved || TD.clk >= TD.t) { TD.dead = 0; return; }
+    if (++TD.dead >= 3 && Date.now() - TD.heal > 15000) {
+      TD.heal = Date.now(); TD.dead = 0;
+      let d = '?'; try { const el = document.elementFromPoint(TD.x, TD.y); d = el ? el.tagName + (el.id ? '#' + el.id : '') + '.' + String(el.className || '').slice(0, 40) : 'null'; } catch (e) {}
+      console.warn('тачі без реакції 3 рази підряд, під пальцем: ' + d + ' — запускаю відновлення');
+      resumeHeal('deadtouch');
+    }
+  }, 600);
+}, {passive: true, capture: true});
+document.addEventListener('touchmove', () => { TD.moved = true; }, {passive: true, capture: true});
+document.addEventListener('click', () => { TD.clk = Date.now(); }, true);
+/* Діагностика «мертвих тачів»: у віддаленій консолі виконайте  touchDiag()  — поверне стан (копіюйте весь результат). touchDiag(1) — додатково запускає відновлення,
+   touchDiag(2) — ще й ховає ВСІ підозрілі fixed-шари. Нічого не змінює без аргументу. */
+window.touchDiag = function (fix) {
+  const o = {t: new Date().toTimeString().slice(0, 8)};
+  const d = (el) => { if (!el) return 'null'; const cs = getComputedStyle(el); return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).slice(0, 4).join('.') : '') + ' [pos=' + cs.position + ' pe=' + cs.pointerEvents + ' z=' + cs.zIndex + ' op=' + cs.opacity + ' vis=' + cs.visibility + ']'; };
+  try { o.page = {hidden: document.hidden, vis: document.visibilityState, focus: document.hasFocus(), hash: location.hash, scrollY: Math.round(scrollY), inner: innerWidth + 'x' + innerHeight, ios: !!IOS_APP}; } catch (e) { o.page = String(e); }
+  try { o.body = {cls: document.body.className, html: document.documentElement.className, style: document.body.getAttribute('style'), overflow: getComputedStyle(document.body).overflow, pe: getComputedStyle(document.body).pointerEvents, touchAction: getComputedStyle(document.body).touchAction}; } catch (e) {}
+  try { const pl = document.getElementById('player'); o.player = pl ? {cls: pl.className, pe: getComputedStyle(pl).pointerEvents, disp: getComputedStyle(pl).display, vis: getComputedStyle(pl).visibility, op: getComputedStyle(pl).opacity, style: pl.getAttribute('style')} : null; } catch (e) {}
+  try { o.video = {paused: V.paused, t: +V.currentTime.toFixed(1), rs: V.readyState, ns: V.networkState, seeking: V.seeking, ended: V.ended, mode: V.webkitPresentationMode || null, fs: !!V.webkitDisplayingFullscreen, pip: !!pipOn(), err: V.error ? V.error.code : null, frames: vfr(), srcType: CURSRC && CURSRC.type}; } catch (e) { o.video = String(e); }
+  try { o.app = {cur: S.cur ? S.cur.id + '/' + S.cur.n : null, sheet: !!S.sheet, opening: !!S.opening, arcBusy: !!S.arcBusy, reorder: !!S.reorder, layer: (document.getElementById('layer') || {}).childElementCount, splash: !!document.getElementById('splash') && !document.getElementById('splash').classList.contains('out'), touchTD: {dead: TD.dead, since: TD.t ? Math.round((Date.now() - TD.t) / 1000) + 'с' : null, lastClick: TD.clk ? Math.round((Date.now() - TD.clk) / 1000) + 'с' : null}}; } catch (e) { o.app = String(e); }
+  try {
+    const W = innerWidth, H = innerHeight, pts = {центр: [W / 2, H / 2], верх: [W / 2, 60], низ: [W / 2, H - 60], ліво: [30, H / 2], право: [W - 30, H / 2], лівийВерх: [30, 60], правийНиз: [W - 30, H - 60]};
+    o.hit = {}; Object.keys(pts).forEach(k => { o.hit[k] = d(document.elementFromPoint(pts[k][0], pts[k][1])); });
+  } catch (e) { o.hit = String(e); }
+  try {  // усі fixed/absolute елементи, що перекривають >60% екрана
+    const big = []; document.querySelectorAll('body *').forEach(el => { const cs = getComputedStyle(el); if (cs.position !== 'fixed' && cs.position !== 'absolute') return; if (cs.display === 'none' || cs.visibility === 'hidden') return; const r = el.getBoundingClientRect(); if (r.width * r.height > innerWidth * innerHeight * 0.6) big.push(d(el) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top)); });
+    o.overlays = big.slice(0, 12);
+  } catch (e) {}
+  try { o.timers = {jsLagWarn: !!window.__lastLag, now: Date.now()}; } catch (e) {}
+  if (fix) {
+    try { resumeHeal('manual'); o.fixed = 'resumeHeal'; } catch (e) { o.fixed = String(e); }
+    if (fix >= 2) { let n = 0; document.querySelectorAll('body *').forEach(el => { const cs = getComputedStyle(el); if (cs.position === 'fixed' && !el.closest('#root,#tabs,#hdr,#player,#sheet,.sheet,#toast') && cs.pointerEvents !== 'none') { el.style.pointerEvents = 'none'; n++; } }); o.fixed += ' + pointer-events:none на ' + n + ' fixed-шарах'; }
+  }
+  const out = JSON.stringify(o, null, 1);
+  try { console.warn('touchDiag: ' + out); } catch (e) {}
+  return out;
+};
 window.__resumeHeal = () => resumeHeal('native');  // викликається з Python після повернення з фону
 window.addEventListener('focus', () => { if (S.cur && !V.paused) audRescue(); });
 V.addEventListener('webkitendfullscreen', () => { vcShow(); setTimeout(() => { zmApply(false); uiStuck(); }, 120); });
