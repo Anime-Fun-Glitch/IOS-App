@@ -430,6 +430,128 @@ def _pin(view, to, safe=False):
     ])
 
 
+_SPY = {'t': 0.0, 'n': 0, 'ok': False}
+
+
+def _install_touch_spy(win):
+    """Нативний «шпигун» дотиків: бачить кожен дотик у вікні незалежно від WebKit. Нічого не розпізнає й не перехоплює —
+    лише запам'ятовує час. Якщо iOS дотик бачить, а сторінка ні — WebView «оглух» (див. _inset_loop)."""
+    try:
+        import time
+        from rubicon.objc import ObjCClass, objc_method
+        UIGestureRecognizer = ObjCClass('UIGestureRecognizer')
+
+        class AniTouchSpy(UIGestureRecognizer):
+            @objc_method
+            def touchesBegan_withEvent_(self, touches, event):
+                try:
+                    _SPY['t'] = time.time()
+                    _SPY['n'] += 1
+                except Exception:
+                    pass
+
+        spy = AniTouchSpy.alloc().initWithTarget(None, action=None)
+        spy.cancelsTouchesInView = False
+        spy.delaysTouchesBegan = False
+        spy.delaysTouchesEnded = False
+        win.addGestureRecognizer(spy)
+        _WV['spy'] = spy
+        _SPY['ok'] = True
+    except Exception:
+        traceback.print_exc()
+
+
+def _hit_report(win, wv):
+    """Що саме лежить під пальцем: ланцюжок класів в'ю + список вікон програми (для журналу «оглухлого» WebView)."""
+    out = []
+    try:
+        from rubicon.objc import ObjCClass, CGPoint
+        b = win.bounds
+        pt = CGPoint(float(b.size.width) / 2, float(b.size.height) / 2)
+        h = win.hitTest(pt, withEvent=None)
+        chain = []
+        for _ in range(8):
+            if h is None:
+                break
+            chain.append(str(h.objc_class.name))
+            h = h.superview
+        out.append('hit=' + '>'.join(chain))
+    except Exception as e:
+        out.append('hit-err=%s' % e)
+    try:
+        from rubicon.objc import ObjCClass
+        app = ObjCClass('UIApplication').sharedApplication
+        scenes = app.connectedScenes.allObjects()
+        for i in range(int(scenes.count)):
+            sc = scenes.objectAtIndex(i)
+            try:
+                wins = sc.windows
+                for j in range(int(wins.count)):
+                    w = wins.objectAtIndex(j)
+                    out.append('win=%s hidden=%s ui=%s lvl=%s' % (w.objc_class.name, bool(w.isHidden), bool(w.isUserInteractionEnabled), float(w.windowLevel)))
+            except Exception:
+                pass
+    except Exception as e:
+        out.append('win-err=%s' % e)
+    return '; '.join(out)
+
+
+def _style_wv(wv, dark):
+    try:
+        wv.backgroundColor = dark
+        wv.opaque = True
+        try:
+            wv.underPageBackgroundColor = dark
+        except Exception:
+            pass
+        sv = wv.scrollView
+        sv.backgroundColor = dark
+        sv.contentInsetAdjustmentBehavior = 2
+        sv.showsVerticalScrollIndicator = False
+        sv.showsHorizontalScrollIndicator = False
+        sv.bounces = False
+        sv.alwaysBounceVertical = False
+        sv.pinchGestureRecognizer.enabled = False
+        sv.minimumZoomScale = 1.0
+        sv.maximumZoomScale = 1.0
+    except Exception:
+        pass
+
+
+def _rebuild_webview(app, url):
+    """Крайній засіб проти «мертвих» дотиків: новий WKWebView замість старого (серія перезавантажиться, зате дотики повернуться).
+    Викликати лише з головного потоку."""
+    from rubicon.objc import CGPoint, CGRect, CGSize, ObjCClass
+    old = _WV.get('wv')
+    child = getattr(app, '_native_child', None)
+    if old is None or child is None:
+        return None
+    view = child.view
+    dark = ObjCClass('UIColor').colorWithRed(0.051, green=0.055, blue=0.075, alpha=1.0)
+    cfg = old.configuration
+    new = ObjCClass('WKWebView').alloc().initWithFrame(CGRect(CGPoint(0, 0), CGSize(100, 100)), configuration=cfg)
+    new.translatesAutoresizingMaskIntoConstraints = False
+    _style_wv(new, dark)
+    view.addSubview(new)
+    _pin(new, view)
+    try:
+        new.navigationDelegate = _WV.get('nav')
+    except Exception:
+        pass
+    try:
+        old.navigationDelegate = None
+        old.stopLoading()
+        old.removeFromSuperview()
+    except Exception:
+        pass
+    _WV['wv'] = new
+    app._native_wv = new
+    new.loadRequest(ObjCClass('NSURLRequest').requestWithURL(ObjCClass('NSURL').URLWithString(url)))
+    view.setNeedsLayout()
+    return new
+
+
+
 def _native_webview(app, url):
     """Свій WKWebView на ВЕСЬ екран у власному UIViewController (щоб працювали системні вікна на кшталт списків вибору).
     Безпечні зони (виріз, Dynamic Island, індикатор «Home») передаємо сторінці як CSS-змінні — вона малює під ними
@@ -443,12 +565,17 @@ def _native_webview(app, url):
     UIViewController = ObjCClass('UIViewController')
 
     win = app.main_window._impl.native  # UIWindow
+    _install_touch_spy(win)
     dark = UIColor.colorWithRed(0.051, green=0.055, blue=0.075, alpha=1.0)  # #0d0e13
     cfg = WKWebViewConfiguration.alloc().init()
     cfg.allowsInlineMediaPlayback = True
     cfg.mediaTypesRequiringUserActionForPlayback = 0
     try:
         cfg.allowsPictureInPictureMediaPlayback = True
+    except Exception:
+        pass
+    try:  # відео НЕ йде окремим потоком на AirPlay-пристрій: при «Дзеркалення екрана» телефон лишається з програмою, а не чорним екраном
+        cfg.allowsAirPlayForMediaPlayback = False
     except Exception:
         pass
 
@@ -570,7 +697,12 @@ async def _inset_loop(app, wv, view):
     NSURLRequest_, NSURL_ = ObjCClass_('NSURLRequest'), ObjCClass_('NSURL')
     isl_last, isl_t, isl_port = None, 0.0, None
     cap_last, cap_n = None, 0
+    deaf_n, deaf_seen, deaf_t = 0, 0.0, 0.0
     while True:
+        try:
+            wv = _WV.get('wv') or wv  # після _rebuild_webview працюємо з новим WKWebView
+        except Exception:
+            pass
         try:  # AirPlay / запис екрана: WebKit після зміни дисплея може «застигнути» або взяти хибний (широкий) розмір — будимо його
             cap = bool(anime_app.SCREEN_PROVIDER['fn']()) if anime_app.SCREEN_PROVIDER.get('fn') else False
             if cap != cap_last:
@@ -656,6 +788,45 @@ async def _inset_loop(app, wv, view):
                 last_rl = nw
                 act_since = nw
                 wv.loadRequest(NSURLRequest_.requestWithURL(NSURL_.URLWithString('http://127.0.0.1:%d/' % int(anime_app.PORT))))
+        except Exception:
+            pass
+        try:  # «оглухлий» WebView: iOS бачить дотик (шпигун), а сторінка про нього не знає — лікуємо по наростальній
+            import time as _td
+            nd = _td.time()
+            ts_ = _SPY['t']
+            if ts_ and ts_ != deaf_seen and nd - ts_ > 1.6:
+                deaf_seen = ts_
+                modal = False
+                try:
+                    for vc_ in (app.main_window._impl.native.rootViewController, getattr(app, '_native_child', None)):
+                        if vc_ is not None and vc_.presentedViewController is not None:
+                            modal = True
+                except Exception:
+                    pass
+                st2 = int(ObjCClass_('UIApplication').sharedApplication.applicationState)
+                alive = anime_app.PULSE[0] > 0 and nd - anime_app.PULSE[0] < 10
+                if modal or st2 != 0 or not alive or anime_app.READY[0] <= 0:
+                    pass
+                elif anime_app.TOUCH_ACK[0] >= ts_ - 0.05:
+                    deaf_n = 0
+                else:
+                    deaf_n += 1
+                    deaf_t = nd
+                    try:
+                        anime_app.dbg_log('warn', 'дотик бачить iOS, а сторінка ні (%d): %s' % (deaf_n, _hit_report(app.main_window._impl.native, wv)), 'native')
+                    except Exception:
+                        pass
+                    if deaf_n == 1:
+                        _heal_touch(wv, view, rehost=False)
+                    elif deaf_n == 2:
+                        _heal_touch(wv, view, rehost=True)
+                    else:
+                        deaf_n = 0
+                        anime_app.dbg_log('warn', 'WebView оглух остаточно — створюю новий', 'native')
+                        nv = _rebuild_webview(app, 'http://127.0.0.1:%d/' % int(anime_app.PORT))
+                        if nv is not None:
+                            wv = nv
+                    wv.evaluateJavaScript('window.__resumeHeal&&window.__resumeHeal()', completionHandler=None)
         except Exception:
             pass
         try:
@@ -795,16 +966,20 @@ class AnimeApp(toga.App):
                 raise RuntimeError('plain_wv')  # режим діагностики: штатний WebView Toga без власних надбудов
             self._native_wv, view = _native_webview(self, url)
             wv = self._native_wv
+            try:
+                anime_app.NATIVE_STATUS.update(spy=bool(_SPY['ok']), airplay_media=bool(wv.configuration.allowsAirPlayForMediaPlayback))
+            except Exception as e:
+                anime_app.NATIVE_STATUS['err'] = str(e)
 
             try:  # дебаг-консоль (в т.ч. віддалена) може з Python перезапустити сторінку чи полікувати дотики, навіть коли JS завис
                 _url = 'http://127.0.0.1:%d/'
 
                 def _hk_reload():
                     from rubicon.objc import ObjCClass
-                    _on_main(lambda: wv.loadRequest(ObjCClass('NSURLRequest').requestWithURL(ObjCClass('NSURL').URLWithString(_url % int(anime_app.PORT)))))
+                    _on_main(lambda: (_WV.get('wv') or wv).loadRequest(ObjCClass('NSURLRequest').requestWithURL(ObjCClass('NSURL').URLWithString(_url % int(anime_app.PORT)))))
 
                 def _hk_heal():
-                    _on_main(lambda: _heal_touch(wv, view, rehost=True))
+                    _on_main(lambda: _heal_touch(_WV.get('wv') or wv, view, rehost=True))
                 anime_app.NATIVE_HOOKS['reload'] = _hk_reload
                 anime_app.NATIVE_HOOKS['heal'] = _hk_heal
             except Exception:

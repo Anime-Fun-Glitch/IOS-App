@@ -38,6 +38,8 @@ PORT = 8765
 PC_KEY = ''  # у ПК-версії: випадковий ключ запуску; без нього (cookie / заголовок / ?k=) сервер відповідає 403, тож у браузері програму відкрити не можна
 HOST = '127.0.0.1'
 INDEX_SERVED = [0.0]
+TOUCH_ACK = [0.0]  # коли сторінка востаннє повідомила про дотик (touchstart): порівнюється з нативним шпигуном дотиків
+NATIVE_STATUS = {}
 PULSE = [0.0]  # останній «пульс» сторінки (JS живий): якщо застосунок активний, а пульсу нема — WebView завис, обгортка його перезавантажить
 READY = [0.0]  # коли сторінка вперше намалювалась (сигнал для iPhone-обгортки)
 IOS_APP = False  # true, коли працює всередині iPhone-застосунку (див. app.py): тоді сторінка сама враховує вирізи екрана
@@ -10798,7 +10800,7 @@ class Handler(BaseHTTPRequestHandler):
       if p == '/api/dbgplayers':
         return self._json(PL_ERRS)
       if p == '/api/net':
-        return self._json({**net_state(), 'mobile_ok': SETTINGS['mobile_download'], 'captured': screen_captured()})
+        return self._json({**net_state(), 'mobile_ok': SETTINGS['mobile_download'], 'captured': screen_captured(), 'native': NATIVE_STATUS})
       if p == '/api/storage':
         return self._json(api_storage())
       if p == '/api/settings':
@@ -10899,6 +10901,7 @@ class Handler(BaseHTTPRequestHandler):
           '/api/remove': lambda: api_remove(b.get('id')),
           '/api/delete_file': lambda: api_delete_file(b.get('id'), b.get('n')),
           '/api/beat': lambda: api_beat(b.get('closed')),
+          '/api/tt': lambda: (TOUCH_ACK.__setitem__(0, time.time()) or {'ok': True}),
           '/api/pulse': lambda: (PULSE.__setitem__(0, time.time()) or {'ok': True}),
           '/api/dbg/run': lambda: api_dbg('run', b),
           '/api/dbg/log': lambda: api_dbg('log', b),
@@ -16705,7 +16708,7 @@ html[data-pc].pcfs .vc .sk{left:28px;right:28px}
         <button class="ib" data-act="pclose" aria-label="Вийти з плеєра"><i data-ico="pexit"></i></button>
         <div class="tt" id="ptitle"></div>
         <button class="ib" data-act="pcast" aria-label="Грати на іншому пристрої"><i data-ico="cast"></i></button>
-        <button class="ib" data-act="airplay" id="apbtn" aria-label="AirPlay" hidden><i data-ico="airplay"></i></button>
+        
         <label class="sw"><input type="checkbox" id="pauto"> Далі</label>
       </div>
       <div class="mid3">
@@ -18274,7 +18277,7 @@ function settingsHTML() {
         <div class="dtr">${PC_APP ? stSel('dtap_pc', dtapWhere(), [['pip', 'Лише PiP'], ['player', 'Лише плеєр'], ['both', 'В обох']], 'Де працює подвійний клік') : ''}<label class="sw"><input type="checkbox" data-set="dtap" ${dtapOn() ? 'checked' : ''}></label></div></div>
       <div class="row"><div class="tx"><b>Крок перемотки</b><span class="d">Кнопки перемотки, подвійний тап по краю, клавіші J / L та пульт.</span></div>
         ${stSel('seek_step', String(seekStep()), [['5', '5 с'], ['10', '10 с'], ['15', '15 с'], ['20', '20 с'], ['30', '30 с']], 'Крок перемотки')}</div>
-      ${IOS_APP ? `<div class="row"><div class="tx"><b>Плеєр iOS</b><span class="d">Стандартний: PiP, AirPlay, екран блокування.</span></div>
+      ${IOS_APP ? `<div class="row"><div class="tx"><b>Плеєр iOS</b><span class="d">Стандартний: PiP, екран блокування.</span></div>
         <label class="sw"><input type="checkbox" data-set="ios_player" ${S.set.ios_player === true ? 'checked' : ''}></label></div>` : ''}
     </div></div>
   </div>
@@ -20172,7 +20175,6 @@ const A = {
     } catch (e) { toast(e.message, true); }
   },
   pcast() { castPick('cast'); },
-  airplay() { try { V.webkitShowPlaybackTargetPicker(); } catch (e) { toast('AirPlay недоступний', true); } },
   castgo(el) { const m = S.sheet && S.sheet.mode, x = S.sheet && S.sheet.extra; closeSheet(); throwTo(el.dataset.id, m || 'handoff', x); },
   cmcast() { const id = S.sheet && S.sheet.id; closeSheet(); castPick('handoff', {id, hash: '#/a/' + id, scroll: 0, search: '', play: null}); },
   rscast() { const r = S.sheet && S.sheet.res; if (!r) return; closeSheet(); castPick('handoff', {hash: '#/', scroll: 0, search: '', open: {url: r.srcs[0].url, title: r.title, explicit: !!r.explicit, srcs: r.srcs}}); },
@@ -21771,6 +21773,10 @@ let beatT = 0;
 function beat(closed) { const n = Date.now(); if (!closed && n - beatT < 7000) return; beatT = n; fetch('/api/beat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: closed === true ? '{"closed":true}' : '{}'}).catch(() => {}); }
 setInterval(() => { if (S.cur) { beat(); if (S.ps && S.ps.id === S.cur.id) psTouch(); } }, 10000);  // поки плеєр відкритий (і на паузі, і в PiP) програму не присипляємо  // Python дізнається, що відео грає, і не дає iOS приспати програму
 V.addEventListener('playing', () => beat()); V.addEventListener('timeupdate', () => { if (!V.paused) beat(); }); V.addEventListener('pause', () => beat());
+/* iOS: кожен touchstart → «ack» у Python; нативний шпигун порівнює: iOS дотик бачить, а сторінка ні → WebView «оглух» → лікування */
+const TT = {busy: false, pend: false};
+function ttFlush() { TT.busy = true; TT.pend = false; fetch('/api/tt', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}).catch(() => {}).finally(() => { TT.busy = false; if (TT.pend) ttFlush(); }); }
+if (IOS_APP) window.addEventListener('touchstart', () => { TT.pend = true; if (!TT.busy) ttFlush(); }, {passive: true, capture: true});
 setInterval(() => { if (!document.hidden) fetch('/api/pulse', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}).catch(() => {}); }, 3000);
 /* після повернення з фону (PiP, Spotify, блокування) повертаємо плеєр у робочий стан: «зависле» відеоположення над сторінкою глушить усі натискання */
 function wakeHeal() {
@@ -22111,6 +22117,26 @@ setInterval(() => {
   }
   WD.t = t; WD.f = f;
 }, 1000);
+/* ---------- після фону / PiP: «час іде, а звук або кадри — ні» (шкала біжить, відео чи звук мовчать) → тихий перезапуск потоку ---------- */
+const AVW = {until: 0, hid: 0, t: -1, a: -1, v: -1, n: 0, last: 0};
+function avArm(ms) { AVW.until = Date.now() + (ms || 180000); AVW.t = AVW.a = AVW.v = -1; AVW.n = 0; }
+document.addEventListener('visibilitychange', () => { if (document.hidden) AVW.hid = Date.now(); else if (AVW.hid && Date.now() - AVW.hid > 15000) avArm(240000); });
+V.addEventListener('webkitpresentationmodechanged', () => avArm(120000));
+V.addEventListener('webkitendfullscreen', () => avArm(120000));
+setInterval(() => {
+  if (!IOS_APP || Date.now() > AVW.until || !S.cur || !CURSRC || V.paused || V.ended || V.seeking || V.readyState < 3 || document.hidden || pipOn() || V.webkitDisplayingFullscreen) { AVW.t = -1; return; }
+  const t = V.currentTime, au = V.webkitAudioDecodedByteCount, fr = vfr();
+  if (AVW.t < 0 || t < AVW.t) { AVW.t = t; AVW.a = typeof au === 'number' ? au : -1; AVW.v = fr; return; }
+  if (t - AVW.t < 5) return;  // міряємо на відрізку ≥ 5 с відтворення
+  const noA = AVW.a > 0 && typeof au === 'number' && au <= AVW.a && !V.muted && V.volume > 0;
+  const noV = AVW.v >= 0 && fr >= 0 && fr <= AVW.v && V.videoWidth > 0;
+  AVW.t = t; AVW.a = typeof au === 'number' ? au : -1; AVW.v = fr;
+  if ((noA || noV) && AVW.n < 3 && Date.now() - AVW.last > 12000) {
+    AVW.n++; AVW.last = Date.now();
+    pev('після фону: ' + (noA && noV ? 'ні звуку, ні кадрів' : noA ? 'звук мовчить' : 'кадри стоять') + ', а час іде — перезапускаю потік', 'warn');
+    silentReattach(noA ? 'звук мовчить' : 'кадри стоять');
+  } else if (!noA && !noV) AVW.n = 0;
+}, 1500);
 /* ---------- режим плеєра (iOS), Now Playing, повний екран, PiP ---------- */
 const ZM = {fill: false, on: false, d0: 0, base: 1, cur: 1, t: 0, f: 1};
 try { ZM.fill = localStorage.getItem('vfill') === '1'; } catch (e) {}
@@ -22158,18 +22184,8 @@ function zmApply(anim) {
   window.addEventListener('resize', () => zmApply(false));
   window.addEventListener('orientationchange', () => setTimeout(() => zmApply(false), 300));
 })();
-function airplayInit() {
-  try {
-    const b = $('#apbtn'); if (b && IOS_APP && V.webkitShowPlaybackTargetPicker) b.hidden = false;
-    V.setAttribute('x-webkit-airplay', 'allow');
-    V.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', () => {
-      const w = !!V.webkitCurrentPlaybackTargetIsWireless;
-      if (w === !!S.awp) return;
-      S.awp = w; applyPlayerMode();
-      try { if (w && V.webkitDisplayingFullscreen && V.webkitExitFullscreen) V.webkitExitFullscreen(); } catch (e) {}
-      toast(w ? 'AirPlay: серія грає на екрані, кнопки лишаються тут' : 'AirPlay вимкнено', false, 'airplay');
-    });
-  } catch (e) {}
+function airplayInit() {  // AirPlay-відео вимкнено повністю: «Дзеркалення екрана» (Пункт керування) показує ВЕСЬ екран телефону, а не віддає відео окремим потоком
+  try { V.setAttribute('x-webkit-airplay', 'deny'); V.disableRemotePlayback = true; } catch (e) {}
 }
 setTimeout(airplayInit, 0);
 function applyPlayerMode() {  // без playsinline iPhone сам відкриває стандартний плеєр iOS (PiP, AirPlay, керування з екрана блокування)
