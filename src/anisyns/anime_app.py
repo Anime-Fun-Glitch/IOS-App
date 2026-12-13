@@ -16508,7 +16508,7 @@ html[data-pc] .tpf{width:200px;border-radius:13px}
 @keyframes tpsh{to{background-position:-220% 0}}
 .tpr{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .tpl{display:none;font-size:11.5px;font-weight:800;border-radius:99px;padding:2px 9px;color:#10131c;background:#ffb020}.tpl.on{display:inline-block}.tpl.ed{background:#38c6ff}
-html[data-pc] #stage:has(#vc.off){cursor:none}
+html[data-pc] #stage:has(#vc.off),html[data-pc] #stage:has(#vc.off) *{cursor:none!important}
 .osd{position:absolute;left:50%;top:9%;transform:translate(-50%,-6px) scale(.96);z-index:9;display:flex;align-items:center;gap:9px;padding:9px 16px;border-radius:14px;background:linear-gradient(135deg,#2a2e46ee,#171a29ee);border:1px solid #ffffff2a;color:#fff;font-weight:700;font-size:15px;opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
 .osd.on{opacity:1;transform:translate(-50%,0) scale(1)}.osd .i{width:20px;height:20px}
 /* ===== ПК: власні курсори (клас curx на <html>; решту робить JS — inline cursor під наведеним елементом) ===== */
@@ -22459,8 +22459,9 @@ window.addEventListener('focus', () => { if (S.cur && !V.paused) audRescue(); })
 V.addEventListener('webkitendfullscreen', () => { vcShow(); setTimeout(() => { zmApply(false); uiStuck(); }, 120); });
 /* ---------- власні елементи керування ---------- */
 const VC = $('#vc'), VS = $('#vseek'); let vcT = 0, seeking = false, seekAt = 0, VVLOCK = 0;
+let vcLast = 0, KEYAT = 0;  // vcLast — коли інтерфейс плеєра востаннє «будили»; KEYAT — коли востаннє натиснули гарячу клавішу плеєра
 function vcShow() {
-  VC.classList.remove('off'); clearTimeout(vcT);
+  VC.classList.remove('off'); clearTimeout(vcT); vcLast = Date.now();
   if (PCPIP.hooked || pipOn()) return;  // поки працює PiP, інтерфейс плеєра не ховаємо
   if (!V.paused && !seeking) vcT = setTimeout(() => {
     if (PC_APP && document.querySelector('#vc .cb:hover,#vc .sk:hover,#vc .top:hover,#vvp:hover,#vc .nxbox:hover')) { vcShow(); return; }  // на ПК не ховаємо, поки миша над елементами керування
@@ -22514,8 +22515,8 @@ function osd(text, icon) {
   b.innerHTML = (icon ? ico(icon) : '') + '<span>' + esc(text) + '</span>'; void b.offsetWidth; b.classList.add('on'); clearTimeout(osdT); osdT = setTimeout(() => b.classList.remove('on'), 850);
 }
 if (PC_APP) {
-  let mmT = 0;
-  $('#stage').addEventListener('mousemove', () => { const n = Date.now(); if (n - mmT < 70 || !S.cur) return; mmT = n; vcShow(); });  // ПК: інтерфейс з'являється від руху миші й гасне через кілька секунд спокою
+  let mmT = 0, mmX = -1, mmY = -1;
+  $('#stage').addEventListener('mousemove', ev => { const n = Date.now(); if (n - mmT < 70 || !S.cur) return; if (Math.abs(ev.screenX - mmX) < 3 && Math.abs(ev.screenY - mmY) < 3) return; mmX = ev.screenX; mmY = ev.screenY; mmT = n; vcShow(); });  // будить лише справжній рух миші (≥3 px), а не «синтетичні» події браузера  // ПК: інтерфейс з'являється від руху миші й гасне через кілька секунд спокою
   $('#stage').addEventListener('dblclick', ev => { if (ev.target.closest('.cb, .sk, .top, .nxbox, .vsl, #vvp, .skwrap, #pset')) return; if (dtapMain() && dtSide(ev)) return; clearTimeout(DT.t); $('#vfs').click(); });
   document.addEventListener('keydown', ev => {  // гарячі клавіші плеєра (як на YouTube); працюють, лише коли вікно програми в фокусі
     const pl = $('#player'); if (!S.cur || !pl || pl.classList.contains('hide') || ev.ctrlKey || ev.metaKey || ev.altKey || !document.hasFocus()) return;
@@ -22533,7 +22534,7 @@ if (PC_APP) {
     else if (k === 'Home') { V.currentTime = 0; vcSync(); }
     else if ((k === 'N' || k === 'Т') && ev.shiftKey) stepPlayer(1); else if ((k === 'P' || k === 'З') && ev.shiftKey) stepPlayer(-1);
     else used = false;
-    if (used) { ev.preventDefault(); ev.stopPropagation(); vcShow(); }
+    if (used) { ev.preventDefault(); ev.stopPropagation(); KEYAT = Date.now(); if (V.paused) vcShow(); }  // клавіатура не будить інтерфейс під час відтворення (лише пауза), будить тільки рух миші
   }, true);
 }
 let dtFT = 0;
@@ -22559,10 +22560,15 @@ $('#vfwd').addEventListener('click', () => { V.currentTime = Math.min(V.duration
 VS.addEventListener('input', () => { seeking = true; seekAt = Date.now(); vcSync(); clearTimeout(vcT); });
 ['pointerup', 'pointercancel', 'touchend', 'touchcancel'].forEach(n => VS.addEventListener(n, () => setTimeout(() => { if (seeking) { seeking = false; vcSync(); } }, 250)));
 VS.addEventListener('change', () => { if (V.duration) V.currentTime = VS.value / 100000 * V.duration; seeking = false; vcSync(); vcShow(); });
-['play', 'pause', 'playing'].forEach(e => V.addEventListener(e, () => { vcIcon(); vcShow(); }));
+['play', 'pause', 'playing'].forEach(e => V.addEventListener(e, () => { vcIcon(); if (!V.paused && Date.now() - KEYAT < 600 && VC.classList.contains('off')) return; vcShow(); }));  // відновили клавішею (пробіл) — інтерфейс лишається схованим
 V.addEventListener('timeupdate', () => { vcSync(); skipTick(); });
 ['playing', 'seeked', 'loadeddata', 'canplay'].forEach(e => V.addEventListener(e, skipTick));
 setInterval(() => { if (S.cur && !V.paused) skipTick(); }, 400);
+setInterval(() => {  // страховка: інтерфейс/курсор мають сховатись через 3 с спокою, навіть якщо таймер vcShow загубився (PiP, застряглий seeking)
+  if (!PC_APP || !S.cur || V.paused || V.ended || VC.classList.contains('off') || seeking || pipOn() || PCPIP.hooked || Date.now() - vcLast < 3600) return;
+  if (document.querySelector('#vc .cb:hover,#vc .sk:hover,#vc .top:hover,#vvp:hover,#vc .nxbox:hover')) { vcLast = Date.now(); return; }
+  VC.classList.add('off');
+}, 700);
 V.addEventListener('loadedmetadata', vcSync);
 
 /* ---------- кадр-превʼю при перемотці / наведенні (друге відео без звуку) ---------- */
