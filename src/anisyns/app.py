@@ -688,26 +688,26 @@ def _heal_touch(wv, view, rehost=False):
 _SNAP = {'isl': None, 'srv_fixed': 0, 'main_ts': 0.0, 'sup_ts': 0.0, 'stalls': 0}
 
 
+def _srv_watch(anime_app):
+    """Перевірка/перезапуск локального сервера (сокет, може висіти секундами) — окремий потік, щоб не гальмувати решту."""
+    import time
+    while True:
+        try:
+            if not anime_app.server_alive():
+                anime_app.restart_server()
+                _SNAP['srv_fixed'] += 1
+        except Exception:
+            traceback.print_exc()
+        time.sleep(1.2)
+
+
 def _supervisor(anime_app, ka):
     """УСЕ, що може блокуватись (замки завантажень, мережа, аудіосесія), робимо ТУТ, а не в головному потоці iOS.
     Головний цикл (_inset_loop) лише читає готові значення зі _SNAP і не чекає нічого. Раніше він викликав server_alive()
     (сокет до 4,5 с), bg_needed()/island_state() (замок JOB_LOCK, який тримають потоки завантажень) та AVAudioSession.setActive:
     коли ці речі зависали після фону, зависав увесь інтерфейс (дотики, анімації-«афтерімідж», гіроскоп)."""
     import time
-    tick, prev = 0, time.time()
-    _SNAP['main_ts'] = time.time()
-    stall_logged = 0.0
-    quiet = 0.0
     while True:
-        tick += 1
-        now = time.time()
-        gap, prev = now - prev, now
-        try:
-            if tick % 3 == 0 and not anime_app.server_alive():
-                anime_app.restart_server()
-                _SNAP['srv_fixed'] += 1
-        except Exception:
-            traceback.print_exc()
         try:
             ka.set(anime_app.bg_needed(), anime_app.video_active())
         except Exception:
@@ -717,38 +717,44 @@ def _supervisor(anime_app, ka):
         except Exception:
             pass
         _SNAP['sup_ts'] = time.time()
-        try:  # незалежний «пульс» головного потоку: ставимо в чергу крихітне завдання; якщо головний потік жива — воно виконається за мс
+        time.sleep(0.4)
+
+
+def _main_probe(anime_app):
+    """ОКРЕМИЙ потік (його нічого не блокує): раз на секунду ставить у чергу головного потоку крихітне завдання й дивиться, чи воно виконалось.
+    Якщо головний потік мовчить >10 с — пише стеки всіх потоків у hang_trace.txt (видно, на чому саме він висить)."""
+    import time
+    import faulthandler
+    _SNAP['main_ts'] = time.time()
+    prev, quiet, logged = time.time(), 0.0, 0.0
+    while True:
+        try:
+            now = time.time()
+            if now - prev > 3:  # сам потік спав (процес заморожений iOS) — головному потоку 15 с на відповідь після пробудження
+                quiet = now + 15
+            prev = now
             if not _SNAP.get('probe'):
                 _SNAP['probe'] = True
 
                 def _stamp():
                     _SNAP['main_ts'] = time.time()
                     _SNAP['probe'] = False
-                _on_main(_stamp)
-            mt0 = _SNAP['main_ts']
-            if mt0:
-                anime_app.NATIVE_STATUS.update(main_age=round(time.time() - mt0, 1), srv_fixed=_SNAP['srv_fixed'], stalls=_SNAP['stalls'])
-        except Exception:
-            pass
-        try:  # головний потік «мовчить» >10 с, хоча сам наглядач працює безперервно → дамп стеків усіх потоків (що саме блокує)
-            mt = _SNAP['main_ts']
-            if gap > 3:  # наглядач сам спав (процес заморожений iOS) — після пробудження дамо головному потоку 15 с на відповідь
-                quiet = time.time() + 15
-            if mt and time.time() > quiet and time.time() - mt > 10 and time.time() - stall_logged > 60:
-                stall_logged = time.time()
+                if not _on_main(_stamp):
+                    _SNAP['probe'] = False
+            age = now - _SNAP['main_ts']
+            _SNAP['age_max'] = max(_SNAP.get('age_max', 0.0), age) if now > quiet else _SNAP.get('age_max', 0.0)
+            anime_app.NATIVE_STATUS.update(main_age=round(age, 1), main_age_max=round(_SNAP.get('age_max', 0.0), 1), srv_fixed=_SNAP['srv_fixed'], stalls=_SNAP['stalls'])
+            if now > quiet and age > 10 and now - logged > 60:
+                logged = now
                 _SNAP['stalls'] += 1
-                import faulthandler
                 with open(os.path.join(anime_app.BASE_DIR, 'hang_trace.txt'), 'a', encoding='utf8') as fh:
-                    fh.write('\n=== ГОЛОВНИЙ ПОТІК НЕ ВІДПОВІДАВ %d с (%s) ===\n' % (time.time() - mt, time.strftime('%Y-%m-%d %H:%M:%S')))
+                    fh.write('\n=== ГОЛОВНИЙ ПОТІК НЕ ВІДПОВІДАВ %d с (%s) ===\n' % (age, time.strftime('%Y-%m-%d %H:%M:%S')))
                     fh.flush()
                     faulthandler.dump_traceback(file=fh, all_threads=True)
-                try:
-                    anime_app.dbg_log('err', 'Головний потік iOS не відповідав >10 с — стеки в hang_trace.txt', 'native')
-                except Exception:
-                    pass
+                threading.Thread(target=lambda: anime_app.dbg_log('err', 'Головний потік iOS не відповідав >10 с — стеки в hang_trace.txt', 'native'), daemon=True).start()
         except Exception:
             pass
-        time.sleep(0.4)
+        time.sleep(1)
 
 
 async def _inset_loop(app, wv, view):
@@ -770,6 +776,8 @@ async def _inset_loop(app, wv, view):
     try:
         import threading as _th
         _th.Thread(target=_supervisor, args=(anime_app, ka), daemon=True, name='supervisor').start()
+        _th.Thread(target=_srv_watch, args=(anime_app,), daemon=True, name='srv-watch').start()
+        _th.Thread(target=_main_probe, args=(anime_app,), daemon=True, name='main-probe').start()
     except Exception:
         traceback.print_exc()
     while True:
