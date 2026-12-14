@@ -1,0 +1,95 @@
+name: Simulator hang test
+on:
+  push:
+    branches: ['simhang']
+    paths: ['.github/workflows/sim-hang.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: simhang
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Select Xcode 26
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X/Contents/Developer"; fi
+      - name: Build (simulator)
+        run: |
+          mkdir -p out
+          python3 - <<'PY'
+          s = open('pyproject.toml', encoding='utf8').read()
+          s = s.replace('"rubicon-objc<0.6.0", "pillow"]', '"rubicon-objc<0.6.0", "pillow", "std-nslog"]')
+          open('pyproject.toml', 'w', encoding='utf8').write(s)
+          PY
+          grep -n "toga-iOS" pyproject.toml
+          python -m pip install --upgrade pip
+          python -m pip install "briefcase>=0.3.20,<0.4"
+          briefcase create iOS --no-input > out/create.txt 2>&1
+          briefcase build iOS --no-input > out/build.txt 2>&1; tail -5 out/build.txt
+      - name: Run
+        run: |
+          set +e
+          APP=$(find build -name "AniSyns.app" -path "*iphonesimulator*" | head -1)
+          DEV=$(xcrun simctl list devices available | grep -E "iPhone" | head -1 | grep -oE '[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}')
+          net() { curl -m 3 -s http://127.0.0.1:8765/api/net | python3 -c "import sys,json;d=json.load(sys.stdin).get('native',{});print(d.get('main_age'),d.get('srv_fixed'),d.get('stalls'))" 2>/dev/null || echo "noresp"; }
+          run_variant() {
+            NAME="$1"; D=out/$NAME; mkdir -p $D; shift
+            xcrun simctl shutdown "$DEV" 2>/dev/null; xcrun simctl boot "$DEV"; xcrun simctl bootstatus "$DEV" -b
+            xcrun simctl uninstall "$DEV" com.watch.anisyns 2>/dev/null; xcrun simctl install "$DEV" "$APP"
+            (env SIMCTL_CHILD_ANISYNS_TEST=1 "$@" xcrun simctl launch --console-pty --terminate-running-process "$DEV" com.watch.anisyns > $D/launch.txt 2>&1 &)
+            T0=$(date +%s); READY=never
+            for i in $(seq 1 30); do sleep 5; C=$(curl -m 4 -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8765/api/ping); if [ "$C" = 200 ]; then READY=$(( $(date +%s) - T0 )); break; fi; done
+            echo "ready_after_s=$READY" > $D/result.txt
+            [ "$READY" = never ] && return
+            sleep 10; echo "baseline main_age/srv_fixed/stalls: $(net)" >> $D/result.txt
+            # 1) замок завантажень зайнятий 40 с + повільний ping 4 с
+            curl -m 3 -s "http://127.0.0.1:8765/api/_t/lock?sec=40" >/dev/null; curl -m 3 -s "http://127.0.0.1:8765/api/_t/ping?sec=4" >/dev/null
+            for i in $(seq 1 12); do sleep 3; echo "lock+slowping t=$((i*3))s: $(net)" >> $D/result.txt; done
+            curl -m 8 -s "http://127.0.0.1:8765/api/_t/ping?sec=0" >/dev/null
+            sleep 25
+            # 2) фон + «заморозка» процесу (SIGSTOP) на 90 с
+            PID=$(xcrun simctl spawn "$DEV" launchctl list | grep -i anisyns | awk '{print $1}' | head -1)
+            echo "pid=$PID" >> $D/result.txt
+            xcrun simctl launch "$DEV" com.apple.Preferences >/dev/null; sleep 3
+            kill -STOP "$PID"; sleep 90; kill -CONT "$PID"
+            xcrun simctl launch "$DEV" com.watch.anisyns >/dev/null
+            for i in $(seq 1 10); do sleep 3; C=$(curl -m 3 -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8765/api/ping); echo "after-resume t=$((i*3))s ping=$C $(net)" >> $D/result.txt; done
+            xcrun simctl io "$DEV" screenshot $D/shot.png
+            tail -60 $D/launch.txt | cut -c1-300 > $D/launch_tail.txt; rm -f $D/launch.txt
+            cat $D/result.txt
+          }
+          run_variant new env X=1
+          run_variant old_emulation env SIMCTL_CHILD_ANISYNS_TEST_OLD=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: out
+  collect:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: simhang
+      - uses: actions/download-artifact@v4
+        with:
+          path: res
+      - name: Push results
+        run: |
+          git config user.name ci; git config user.email ci@example.com
+          git checkout -B simres3
+          git rm -rq --cached . 2>/dev/null || true
+          find . -maxdepth 1 -mindepth 1 ! -name .git ! -name res -exec rm -rf {} +
+          git add -A res
+          git commit -qm "simulator results" || true
+          git push -f origin simres3
