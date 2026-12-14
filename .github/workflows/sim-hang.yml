@@ -74,7 +74,8 @@ jobs:
           }
           run_variant new env X=1
           run_variant old_emulation env SIMCTL_CHILD_ANISYNS_TEST_OLD=1
-                - uses: actions/upload-artifact@v4
+          run_variant new2 env X=1
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: results
