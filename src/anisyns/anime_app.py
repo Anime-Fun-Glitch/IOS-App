@@ -38,6 +38,7 @@ PORT = 8765
 PC_KEY = ''  # у ПК-версії: випадковий ключ запуску; без нього (cookie / заголовок / ?k=) сервер відповідає 403, тож у браузері програму відкрити не можна
 HOST = '127.0.0.1'
 INDEX_SERVED = [0.0]
+_TEST_PING = [0.0]
 TOUCH_ACK = [0.0]  # коли сторінка востаннє повідомила про дотик (touchstart): порівнюється з нативним шпигуном дотиків
 NATIVE_STATUS = {}
 PULSE = [0.0]  # останній «пульс» сторінки (JS живий): якщо застосунок активний, а пульсу нема — WebView завис, обгортка його перезавантажить
@@ -10777,7 +10778,19 @@ class Handler(BaseHTTPRequestHandler):
         px = max(16, min(128, round(32 * sc / 100)))  # розмір курсора = розмір зображення (SVG масштабується сам)
         svg = CURSORS[p[5:-4]].replace('width="32" height="32"', f'width="{px}" height="{px}"', 1)
         return self._bytes(svg.encode('utf8'), 'image/svg+xml', extra={'Cache-Control': 'public, max-age=86400'})
+      if p.startswith('/api/_t/') and os.environ.get('ANISYNS_TEST'):  # лише для тестів у симуляторі: імітація зависання замка / повільного ping
+        sec = float(q.get('sec', '20'))
+        if p == '/api/_t/lock':
+          def _hold():
+            with JOB_LOCK:
+              time.sleep(sec)
+          threading.Thread(target=_hold, daemon=True).start()
+        elif p == '/api/_t/ping':
+          _TEST_PING[0] = sec
+        return self._json({'ok': True})
       if p == '/api/ping':  # без жодних блокувань: так сторож відрізняє «сервер живий» від «завис»
+        if _TEST_PING[0] > 0 and os.environ.get('ANISYNS_TEST'):
+          time.sleep(_TEST_PING[0])
         return self._json({'ok': True, 't': int(time.time())})
       if p == '/pip' and PC_APP:
         return self._bytes(PIP_HTML.encode('utf8'), 'text/html; charset=utf-8', extra={'Cache-Control': 'no-store'})

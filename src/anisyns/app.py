@@ -1,3 +1,4 @@
+import threading
 import os
 import socket
 import traceback
@@ -684,6 +685,69 @@ def _heal_touch(wv, view, rehost=False):
         pass
 
 
+_SNAP = {'isl': None, 'srv_fixed': 0, 'main_ts': 0.0, 'sup_ts': 0.0, 'stalls': 0}
+
+
+def _supervisor(anime_app, ka):
+    """УСЕ, що може блокуватись (замки завантажень, мережа, аудіосесія), робимо ТУТ, а не в головному потоці iOS.
+    Головний цикл (_inset_loop) лише читає готові значення зі _SNAP і не чекає нічого. Раніше він викликав server_alive()
+    (сокет до 4,5 с), bg_needed()/island_state() (замок JOB_LOCK, який тримають потоки завантажень) та AVAudioSession.setActive:
+    коли ці речі зависали після фону, зависав увесь інтерфейс (дотики, анімації-«афтерімідж», гіроскоп)."""
+    import time
+    tick, prev = 0, time.time()
+    _SNAP['main_ts'] = time.time()
+    stall_logged = 0.0
+    while True:
+        tick += 1
+        now = time.time()
+        gap, prev = now - prev, now
+        try:
+            if tick % 3 == 0 and not anime_app.server_alive():
+                anime_app.restart_server()
+                _SNAP['srv_fixed'] += 1
+        except Exception:
+            traceback.print_exc()
+        try:
+            ka.set(anime_app.bg_needed(), anime_app.video_active())
+        except Exception:
+            pass
+        try:
+            _SNAP['isl'] = anime_app.island_state()
+        except Exception:
+            pass
+        _SNAP['sup_ts'] = time.time()
+        try:  # незалежний «пульс» головного потоку: ставимо в чергу крихітне завдання; якщо головний потік жива — воно виконається за мс
+            if not _SNAP.get('probe'):
+                _SNAP['probe'] = True
+
+                def _stamp():
+                    _SNAP['main_ts'] = time.time()
+                    _SNAP['probe'] = False
+                _on_main(_stamp)
+            mt0 = _SNAP['main_ts']
+            if mt0:
+                anime_app.NATIVE_STATUS.update(main_age=round(time.time() - mt0, 1), srv_fixed=_SNAP['srv_fixed'], stalls=_SNAP['stalls'])
+        except Exception:
+            pass
+        try:  # головний потік «мовчить» >10 с, хоча сам наглядач працює безперервно → дамп стеків усіх потоків (що саме блокує)
+            mt = _SNAP['main_ts']
+            if mt and gap < 3 and time.time() - mt > 10 and time.time() - stall_logged > 60:
+                stall_logged = time.time()
+                _SNAP['stalls'] += 1
+                import faulthandler
+                with open(os.path.join(anime_app.BASE_DIR, 'hang_trace.txt'), 'a', encoding='utf8') as fh:
+                    fh.write('\n=== ГОЛОВНИЙ ПОТІК НЕ ВІДПОВІДАВ %d с (%s) ===\n' % (time.time() - mt, time.strftime('%Y-%m-%d %H:%M:%S')))
+                    fh.flush()
+                    faulthandler.dump_traceback(file=fh, all_threads=True)
+                try:
+                    anime_app.dbg_log('err', 'Головний потік iOS не відповідав >10 с — стеки в hang_trace.txt', 'native')
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        time.sleep(0.4)
+
+
 async def _inset_loop(app, wv, view):
     """Фоновий цикл (раз на 0,4 с): safe-area → сторінка; раз на ~1,2 с перевіряє Python-сервер і піднімає, якщо iOS його зупинила;
     тримає програму активною (тихе аудіо), коли треба; оновлює Dynamic Island."""
@@ -698,6 +762,13 @@ async def _inset_loop(app, wv, view):
     isl_last, isl_t, isl_port = None, 0.0, None
     cap_last, cap_n = None, 0
     deaf_n, deaf_seen, deaf_t = 0, 0.0, 0.0
+    srv_seen = 0
+    _old = bool(os.environ.get('ANISYNS_TEST_OLD'))  # лише тест: відтворює стару поведінку (блокуючі виклики в головному потоці)
+    try:
+        import threading as _th
+        _th.Thread(target=_supervisor, args=(anime_app, ka), daemon=True, name='supervisor').start()
+    except Exception:
+        traceback.print_exc()
     while True:
         try:
             wv = _WV.get('wv') or wv  # після _rebuild_webview працюємо з новим WKWebView
@@ -813,7 +884,8 @@ async def _inset_loop(app, wv, view):
                     deaf_n += 1
                     deaf_t = nd
                     try:
-                        anime_app.dbg_log('warn', 'дотик бачить iOS, а сторінка ні (%d): %s' % (deaf_n, _hit_report(app.main_window._impl.native, wv)), 'native')
+                        _msg = 'дотик бачить iOS, а сторінка ні (%d): %s' % (deaf_n, _hit_report(app.main_window._impl.native, wv))
+                        threading.Thread(target=lambda: anime_app.dbg_log('warn', _msg, 'native'), daemon=True).start()
                     except Exception:
                         pass
                     if deaf_n == 1:
@@ -822,27 +894,27 @@ async def _inset_loop(app, wv, view):
                         _heal_touch(wv, view, rehost=True)
                     else:
                         deaf_n = 0
-                        anime_app.dbg_log('warn', 'WebView оглух остаточно — створюю новий', 'native')
+                        threading.Thread(target=lambda: anime_app.dbg_log('warn', 'WebView оглух остаточно — створюю новий', 'native'), daemon=True).start()
                         nv = _rebuild_webview(app, 'http://127.0.0.1:%d/' % int(anime_app.PORT))
                         if nv is not None:
                             wv = nv
                     wv.evaluateJavaScript('window.__resumeHeal&&window.__resumeHeal()', completionHandler=None)
         except Exception:
             pass
+        if _old:
+            try:
+                anime_app.server_alive(); anime_app.bg_needed(); anime_app.island_state()
+            except Exception:
+                pass
         try:
-            if tick % 3 == 0 and not anime_app.server_alive():
-                anime_app.restart_server()
+            if _SNAP['srv_fixed'] != srv_seen:  # наглядач (інший потік) перезапустив сервер — повідомляємо сторінку
+                srv_seen = _SNAP['srv_fixed']
                 wv.evaluateJavaScript('window.__srv&&window.__srv()', completionHandler=None)
         except Exception:
             pass
         try:
-            if tick % 2 == 0:
-                ka.set(anime_app.bg_needed(), anime_app.video_active())
-        except Exception:
-            pass
-        try:
             if tick % 2 == 1:
-                st = anime_app.island_state()
+                st = _SNAP['isl']
                 key = json.dumps(st, sort_keys=True) if st is None else json.dumps({k: (round(v, 2) if isinstance(v, float) and k == 'progress' else v) for k, v in st.items()}, sort_keys=True)
                 import time as _t
                 if isl_port != anime_app.PORT:
