@@ -1,0 +1,169 @@
+
+*************************************************************************
+** WARNING: License Definition for the Project is Deprecated           **
+*************************************************************************
+
+    Briefcase now uses PEP 621 format for license definitions.
+
+    Previously, the name of the license was assigned to the 'license'
+    field in pyproject.toml. For PEP 621, the name of the license is
+    assigned to 'license.text' or the name of the file containing the
+    license is assigned to 'license.file'.
+
+    The current configuration for the Project has a 'license' field
+    that is specified as a string:
+
+        license = "LicenseRef-Personal-Use"
+
+    To use the PEP 621 format (and to remove this warning), specify that
+    the LICENSE file contains the license for the Project:
+
+        license.file = "LICENSE"
+
+*************************************************************************
+
+[anisyns] Generating application template...
+Using app template: https://github.com/beeware/briefcase-iOS-Xcode-template.git, branch v0.3.26
+Cloning template 'https://github.com/beeware/briefcase-iOS-Xcode-template.git'...
+Using existing template (sha 70a5f6664ef9bdb55fce37ba0458d559f1c38679, updated Wed Oct  8 10:27:10 2025)
+
+[anisyns] Installing support package...
+Using support package https://briefcase-support.s3.amazonaws.com/python/3.13/iOS/Python-3.13-iOS-support.b12.tar.gz
+Downloading Python-3.13-iOS-support.b12.tar.gz...
+Unpacking support package... started
+Unpacking support package... done
+
+[anisyns] Installing application code...
+Installing src/anisyns... started
+Installing src/anisyns... done
+
+[anisyns] Installing requirements...
+Installing app requirements for iPhone device... started
+Looking in indexes: https://pypi.org/simple, https://pypi.anaconda.org/beeware/simple
+Collecting requests
+  Using cached requests-2.34.2-py3-none-any.whl.metadata (4.8 kB)
+Collecting toga-iOS==0.5.7
+  Downloading toga_ios-0.5.7-py3-none-any.whl.metadata (3.3 kB)
+Collecting rubicon-objc<0.6.0
+  Downloading rubicon_objc-0.5.7-py3-none-any.whl.metadata (4.4 kB)
+Collecting pillow
+  Downloading pillow-13.0.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl.metadata (9.1 kB)
+Collecting std-nslog
+  Downloading std_nslog-1.0.3-py3-none-any.whl.metadata (3.6 kB)
+Collecting fonttools<5.0.0,>=4.42.1 (from toga-iOS==0.5.7)
+  Downloading fonttools-4.69.1-py3-none-any.whl.metadata (147 kB)
+Collecting toga-core==0.5.7 (from toga-iOS==0.5.7)
+  Downloading toga_core-0.5.7-py3-none-any.whl.metadata (4.0 kB)
+Collecting travertino==0.5.7 (from toga-core==0.5.7->toga-iOS==0.5.7)
+  Downloading travertino-0.5.7-py3-none-any.whl.metadata (3.0 kB)
+Collecting charset_normalizer<4,>=2 (from requests)
+  Downloading charset_normalizer-3.5.3-cp313-cp313-ios_13_0_arm64_iphoneos.whl.metadata (43 kB)
+Collecting idna<4,>=2.5 (from requests)
+  Using cached idna-3.22-py3-none-any.whl.metadata (7.2 kB)
+Collecting urllib3<3,>=1.26 (from requests)
+  Using cached urllib3-2.8.0-py3-none-any.whl.metadata (7.4 kB)
+Collecting certifi>=2023.5.7 (from requests)
+  Using cached certifi-2026.11.20-py3-none-any.whl.metadata (2.5 kB)
+Downloading toga_ios-0.5.7-py3-none-any.whl (446 kB)
+Downloading toga_core-0.5.7-py3-none-any.whl (170 kB)
+Downloading travertino-0.5.7-py3-none-any.whl (26 kB)
+Downloading rubicon_objc-0.5.7-py3-none-any.whl (64 kB)
+Downloading fonttools-4.69.1-py3-none-any.whl (1.3 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.3/1.3 MB 37.3 MB/s  0:00:00
+Using cached requests-2.34.2-py3-none-any.whl (73 kB)
+Downloading charset_normalizer-3.5.3-cp313-cp313-ios_13_0_arm64_iphoneos.whl (222 kB)
+Using cached idna-3.22-py3-none-any.whl (70 kB)
+Using cached urllib3-2.8.0-py3-none-any.whl (135 kB)
+Downloading pillow-13.0.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl (4.2 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 4.2/4.2 MB 65.8 MB/s  0:00:00
+Downloading std_nslog-1.0.3-py3-none-any.whl (4.8 kB)
+Using cached certifi-2026.11.20-py3-none-any.whl (127 kB)
+Installing collected packages: urllib3, travertino, std-nslog, rubicon-objc, pillow, idna, fonttools, charset_normalizer, certifi, toga-core, requests, toga-iOS
+
+Successfully installed certifi-2026.11.20 charset_normalizer-3.5.3 fonttools-4.69.1 idna-3.22 pillow-13.0.0 requests-2.34.2 rubicon-objc-0.5.7 std-nslog-1.0.3 toga-core-0.5.7 toga-iOS-0.5.7 travertino-0.5.7 urllib3-2.8.0
+Installing app requirements for iPhone device... done
+Installing app requirements for iPhone simulator... started
+Looking in indexes: https://pypi.org/simple, https://pypi.anaconda.org/beeware/simple
+Collecting requests
+  Using cached requests-2.34.2-py3-none-any.whl.metadata (4.8 kB)
+Collecting toga-iOS==0.5.7
+  Using cached toga_ios-0.5.7-py3-none-any.whl.metadata (3.3 kB)
+Collecting rubicon-objc<0.6.0
+  Using cached rubicon_objc-0.5.7-py3-none-any.whl.metadata (4.4 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pillow
+  Downloading pillow-13.0.0-cp313-cp313-ios_13_0_arm64_iphonesimulator.whl.metadata (9.1 kB)
+Collecting std-nslog
+  Using cached std_nslog-1.0.3-py3-none-any.whl.metadata (3.6 kB)
+Collecting fonttools<5.0.0,>=4.42.1 (from toga-iOS==0.5.7)
+  Using cached fonttools-4.69.1-py3-none-any.whl.metadata (147 kB)
+Collecting toga-core==0.5.7 (from toga-iOS==0.5.7)
+  Using cached toga_core-0.5.7-py3-none-any.whl.metadata (4.0 kB)
+Collecting travertino==0.5.7 (from toga-core==0.5.7->toga-iOS==0.5.7)
+  Using cached travertino-0.5.7-py3-none-any.whl.metadata (3.0 kB)
+Collecting charset_normalizer<4,>=2 (from requests)
+  Downloading charset_normalizer-3.5.3-cp313-cp313-ios_13_0_arm64_iphonesimulator.whl.metadata (43 kB)
+Collecting idna<4,>=2.5 (from requests)
+  Using cached idna-3.22-py3-none-any.whl.metadata (7.2 kB)
+Collecting urllib3<3,>=1.26 (from requests)
+  Using cached urllib3-2.8.0-py3-none-any.whl.metadata (7.4 kB)
+Collecting certifi>=2023.5.7 (from requests)
+  Using cached certifi-2026.11.20-py3-none-any.whl.metadata (2.5 kB)
+Using cached toga_ios-0.5.7-py3-none-any.whl (446 kB)
+Using cached toga_core-0.5.7-py3-none-any.whl (170 kB)
+Using cached travertino-0.5.7-py3-none-any.whl (26 kB)
+Using cached rubicon_objc-0.5.7-py3-none-any.whl (64 kB)
+Using cached fonttools-4.69.1-py3-none-any.whl (1.3 MB)
+Using cached requests-2.34.2-py3-none-any.whl (73 kB)
+Downloading charset_normalizer-3.5.3-cp313-cp313-ios_13_0_arm64_iphonesimulator.whl (226 kB)
+Using cached idna-3.22-py3-none-any.whl (70 kB)
+Using cached urllib3-2.8.0-py3-none-any.whl (135 kB)
+Downloading pillow-13.0.0-cp313-cp313-ios_13_0_arm64_iphonesimulator.whl (4.3 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 4.3/4.3 MB 77.7 MB/s  0:00:00
+Using cached std_nslog-1.0.3-py3-none-any.whl (4.8 kB)
+Using cached certifi-2026.11.20-py3-none-any.whl (127 kB)
+Installing collected packages: urllib3, travertino, std-nslog, rubicon-objc, pillow, idna, fonttools, charset_normalizer, certifi, toga-core, requests, toga-iOS
+
+Successfully installed certifi-2026.11.20 charset_normalizer-3.5.3 fonttools-4.69.1 idna-3.22 pillow-13.0.0 requests-2.34.2 rubicon-objc-0.5.7 std-nslog-1.0.3 toga-core-0.5.7 toga-iOS-0.5.7 travertino-0.5.7 urllib3-2.8.0
+Installing app requirements for iPhone simulator... done
+
+[anisyns] Installing application resources...
+Installing resources/anisyns-20.png as 20px application icon... started
+Installing resources/anisyns-20.png as 20px application icon... done
+Installing resources/anisyns-29.png as 29px application icon... started
+Installing resources/anisyns-29.png as 29px application icon... done
+Installing resources/anisyns-40.png as 40px application icon... started
+Installing resources/anisyns-40.png as 40px application icon... done
+Installing resources/anisyns-58.png as 58px application icon... started
+Installing resources/anisyns-58.png as 58px application icon... done
+Installing resources/anisyns-60.png as 60px application icon... started
+Installing resources/anisyns-60.png as 60px application icon... done
+Installing resources/anisyns-76.png as 76px application icon... started
+Installing resources/anisyns-76.png as 76px application icon... done
+Installing resources/anisyns-80.png as 80px application icon... started
+Installing resources/anisyns-80.png as 80px application icon... done
+Installing resources/anisyns-87.png as 87px application icon... started
+Installing resources/anisyns-87.png as 87px application icon... done
+Installing resources/anisyns-120.png as 120px application icon... started
+Installing resources/anisyns-120.png as 120px application icon... done
+Installing resources/anisyns-152.png as 152px application icon... started
+Installing resources/anisyns-152.png as 152px application icon... done
+Installing resources/anisyns-167.png as 167px application icon... started
+Installing resources/anisyns-167.png as 167px application icon... done
+Installing resources/anisyns-180.png as 180px application icon... started
+Installing resources/anisyns-180.png as 180px application icon... done
+Installing resources/anisyns-640.png as 640px application icon... started
+Installing resources/anisyns-640.png as 640px application icon... done
+Installing resources/anisyns-1024.png as 1024px application icon... started
+Installing resources/anisyns-1024.png as 1024px application icon... done
+Installing resources/anisyns-1280.png as 1280px application icon... started
+Installing resources/anisyns-1280.png as 1280px application icon... done
+Installing resources/anisyns-1920.png as 1920px application icon... started
+Installing resources/anisyns-1920.png as 1920px application icon... done
+
+[anisyns] Removing unneeded app content...
+Removing unneeded app bundle content... started
+Removing unneeded app bundle content... done
+
+[anisyns] Created build/anisyns/ios/xcode

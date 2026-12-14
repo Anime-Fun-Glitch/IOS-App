@@ -1,0 +1,415 @@
+
+=== ГОЛОВНИЙ ПОТІК НЕ ВІДПОВІДАВ 10 с (2026-12-14 21:34:42) ===
+Thread 0x00000001758df000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 10793 in _do_GET
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 11908 in _inflight_run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 10758 in do_GET
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 424 in handle_one_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 436 in handle
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 766 in __init__
+  File "__init__", line ??? in __init__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 362 in finish_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 697 in process_request_thread
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000030301f000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000030402b000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000302013000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 10786 in _hold
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000301007000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socket.py", line 719 in readinto
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 404 in handle_one_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 438 in handle
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 766 in __init__
+  File "__init__", line ??? in __init__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 362 in finish_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 697 in process_request_thread
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000017ed1f000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socket.py", line 719 in readinto
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 404 in handle_one_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 438 in handle
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 766 in __init__
+  File "__init__", line ??? in __init__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 362 in finish_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 697 in process_request_thread
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000017cd07000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 9311 in _worker_watch
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 9694 in api_jobs
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 10810 in _do_GET
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 11908 in _inflight_run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 10758 in do_GET
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 424 in handle_one_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 438 in handle
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 766 in __init__
+  File "__init__", line ??? in __init__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 362 in finish_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 697 in process_request_thread
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000017dd13000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 9311 in _worker_watch
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 9694 in api_jobs
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 10810 in _do_GET
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 11908 in _inflight_run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 10758 in do_GET
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 424 in handle_one_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 438 in handle
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 766 in __init__
+  File "__init__", line ??? in __init__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 362 in finish_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 697 in process_request_thread
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000017bcfb000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 9311 in _worker_watch
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 9694 in api_jobs
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 10810 in _do_GET
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 11908 in _inflight_run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 10758 in do_GET
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 424 in handle_one_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 438 in handle
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 766 in __init__
+  File "__init__", line ??? in __init__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 362 in finish_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 697 in process_request_thread
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000017ac63000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socket.py", line 719 in readinto
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 404 in handle_one_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 438 in handle
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 766 in __init__
+  File "__init__", line ??? in __init__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 362 in finish_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 697 in process_request_thread
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Current thread 0x0000000179c57000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/app.py", line 753 in _main_probe
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000178c4b000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 14583 in server_alive
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/app.py", line 696 in _srv_watch
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000177c3f000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 14528 in bg_needed
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/app.py", line 712 in _supervisor
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001768eb000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 363 in wait
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 659 in wait
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 7660 in _autocheck_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001748d3000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 4787 in _sites_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001738c7000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 7684 in _meta_refresh_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001728bb000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 14638 in _watchdog_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001718af000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 363 in wait
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 659 in wait
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 13291 in _sync_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001708a3000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 13210 in _sync_disc_recv
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000016f897000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000016e88b000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000016d87f000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 11949 in _heartbeat_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000016c873000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/concurrent/futures/thread.py", line 90 in _worker
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000104ce9e00 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/app.py", line 918 in _inset_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/app.py", line 1092 in _bg
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/toga/handlers.py", line 83 in handler_with_cleanup
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/eventloop.py", line 371 in _callback
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/eventloop.py", line 218 in cf_timer_callback
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/runtime.py", line 949 in send_message
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/api.py", line 281 in __call__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/api.py", line 374 in __call__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/eventloop.py", line 868 in start
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/eventloop.py", line 371 in _callback
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/eventloop.py", line 218 in cf_timer_callback
+Timeout (0:00:40)!
+Thread 0x0000000302013000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 402 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000030b07f000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001758df000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000309067000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000030805b000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000030704f000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000306043000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000305037000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000030301f000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000030402b000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000017dd13000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socket.py", line 719 in readinto
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 404 in handle_one_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 438 in handle
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 766 in __init__
+  File "__init__", line ??? in __init__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 362 in finish_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 697 in process_request_thread
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000017bcfb000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 404 in handle_one_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 438 in handle
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 766 in __init__
+  File "__init__", line ??? in __init__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 362 in finish_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 697 in process_request_thread
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000017ac63000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socket.py", line 719 in readinto
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 404 in handle_one_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/http/server.py", line 438 in handle
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 766 in __init__
+  File "__init__", line ??? in __init__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 362 in finish_request
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 697 in process_request_thread
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000179c57000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/app.py", line 757 in _main_probe
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000178c4b000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/app.py", line 701 in _srv_watch
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000177c3f000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/app.py", line 720 in _supervisor
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001768eb000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 363 in wait
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 659 in wait
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 7660 in _autocheck_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001748d3000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 4787 in _sites_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001738c7000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 7684 in _meta_refresh_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001728bb000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 14638 in _watchdog_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001718af000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 363 in wait
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 659 in wait
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 13291 in _sync_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x00000001708a3000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 13210 in _sync_disc_recv
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000016f897000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000016e88b000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/selectors.py", line 398 in select
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/socketserver.py", line 235 in serve_forever
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000016d87f000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app/anisyns/anime_app.py", line 11949 in _heartbeat_loop
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x000000016c873000 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/concurrent/futures/thread.py", line 90 in _worker
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 994 in run
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1043 in _bootstrap_inner
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/python/lib/python3.13/threading.py", line 1014 in _bootstrap
+
+Thread 0x0000000104ce9e00 (most recent call first):
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/runtime.py", line 949 in send_message
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/api.py", line 281 in __call__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/api.py", line 374 in __call__
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/eventloop.py", line 868 in start
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/eventloop.py", line 371 in _callback
+  File "/Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/3E656476-AE94-414F-877F-E2CCFC236673/AniSyns.app/app_packages/rubicon/objc/eventloop.py", line 218 in cf_timer_callback

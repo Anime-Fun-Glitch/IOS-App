@@ -1,0 +1,27 @@
+attempt=1
+ready_after_s=15
+baseline main_age/srv_fixed/stalls: main_age= 1.0 max= 1.2 srv_fixed= 0 stalls= 0
+hooks: {"ok": true} {"ok": true}
+lock+slowping t=3s: main_age= 1.0 max= 1.2 srv_fixed= 0 stalls= 0
+lock+slowping t=6s: main_age= -0.0 max= 1.2 srv_fixed= 1 stalls= 0
+lock+slowping t=9s: main_age= -0.0 max= 1.2 srv_fixed= 2 stalls= 0
+lock+slowping t=12s: main_age= -0.0 max= 1.2 srv_fixed= 3 stalls= 0
+lock+slowping t=15s: main_age= -0.0 max= 1.2 srv_fixed= 4 stalls= 0
+lock+slowping t=18s: main_age= 1.0 max= 1.2 srv_fixed= 5 stalls= 0
+lock+slowping t=21s: main_age= 1.0 max= 1.2 srv_fixed= 6 stalls= 0
+lock+slowping t=24s: main_age= 1.0 max= 1.2 srv_fixed= 6 stalls= 0
+lock+slowping t=27s: main_age= -0.0 max= 1.2 srv_fixed= 7 stalls= 0
+lock+slowping t=30s: main_age= 1.0 max= 1.2 srv_fixed= 8 stalls= 0
+lock+slowping t=33s: main_age= 1.0 max= 1.2 srv_fixed= 9 stalls= 0
+lock+slowping t=36s: main_age= -0.0 max= 1.2 srv_fixed= 9 stalls= 0
+pid=36952
+after-resume t=3s ping=200 main_age= 1.0 max= 1.2 srv_fixed= 10 stalls= 0
+after-resume t=6s ping=200 main_age= 1.0 max= 1.2 srv_fixed= 10 stalls= 0
+after-resume t=9s ping=200 main_age= 1.0 max= 1.2 srv_fixed= 10 stalls= 0
+after-resume t=12s ping=200 main_age= 1.0 max= 1.2 srv_fixed= 10 stalls= 0
+after-resume t=15s ping=200 main_age= 1.0 max= 1.2 srv_fixed= 10 stalls= 0
+after-resume t=18s ping=200 main_age= 1.0 max= 1.2 srv_fixed= 10 stalls= 0
+after-resume t=21s ping=200 main_age= 1.0 max= 1.2 srv_fixed= 10 stalls= 0
+after-resume t=24s ping=200 main_age= 1.0 max= 1.2 srv_fixed= 10 stalls= 0
+after-resume t=27s ping=200 main_age= -0.0 max= 1.2 srv_fixed= 10 stalls= 0
+after-resume t=30s ping=200 main_age= 1.0 max= 1.2 srv_fixed= 10 stalls= 0

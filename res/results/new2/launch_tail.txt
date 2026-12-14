@@ -1,0 +1,29 @@
+2026-12-14 21:39:20.828 AniSyns[36952:107075] Configuring isolated Python...
+2026-12-14 21:39:20.833 AniSyns[36952:107075] Pre-initializing Python runtime...
+2026-12-14 21:39:20.840 AniSyns[36952:107075] PythonHome: /Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/488B5ACF-538A-4300-985E-21985A53FAF6/AniSyns.app/python
+2026-12-14 21:39:20.843 AniSyns[36952:107075] PYTHONPATH:
+2026-12-14 21:39:20.843 AniSyns[36952:107075] - /Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/488B5ACF-538A-4300-985E-21985A53FAF6/AniSyns.app/python/lib/python3.13
+2026-12-14 21:39:20.844 AniSyns[36952:107075] - /Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/488B5ACF-538A-4300-985E-21985A53FAF6/AniSyns.app/python/lib/python3.13/lib-dynload
+2026-12-14 21:39:20.844 AniSyns[36952:107075] - /Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/488B5ACF-538A-4300-985E-21985A53FAF6/AniSyns.app/app
+2026-12-14 21:39:20.972 AniSyns[36952:107075] Configure argc/argv...
+2026-12-14 21:39:20.972 AniSyns[36952:107075] Initializing Python runtime...
+2026-12-14 21:39:21.210 AniSyns[36952:107075] Installing Python NSLog handler...
+2026-12-14 21:39:21.356 AniSyns[36952:107075] Adding app_packages as site directory: /Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/488B5ACF-538A-4300-985E-21985A53FAF6/AniSyns.app/app_packages
+2026-12-14 21:39:21.357 AniSyns[36952:107075] Running app module: anisyns
+2026-12-14 21:39:21.368 AniSyns[36952:107075] ---------------------------------------------------------------------------
+2026-12-14 21:39:22.531 AniSyns[36952:107075] WARNING: Can't find app icon; falling back to default icon
+2026-12-14 21:39:22.597 AniSyns[36952:107075] App finished launching.
+2026-12-14 21:39:22.905 AniSyns[36952:107075] /Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/488B5ACF-538A-4300-985E-21985A53FAF6/AniSyns.app/app/anisyns/app.py:1017: DeprecationWarning: App.add_background_task is depreca
+2026-12-14 21:39:22.905 AniSyns[36952:107075]   self.add_background_task(self._boot)
+2026-12-14 21:39:23.033 AniSyns[36952:107075] Scene about to enter foreground.
+2026-12-14 21:39:23.063 AniSyns[36952:107075] Scene became active.
+2026-12-14 21:39:27.071 AniSyns[36952:107164] ✅ Додаток запущено: http://127.0.0.1:8765/
+2026-12-14 21:39:27.071 AniSyns[36952:107164] Папка з відео та бібліотекою: /Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Data/Application/230CC428-98B3-4611-9644-7B1DB825F0DE/Documents/AniSyns
+2026-12-14 21:39:27.818 AniSyns[36952:107075] /Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/488B5ACF-538A-4300-985E-21985A53FAF6/AniSyns.app/app/anisyns/app.py:1086: DeprecationWarning: App.add_background_task is depreca
+2026-12-14 21:39:27.818 AniSyns[36952:107075]   self.add_background_task(_drop_cover)
+2026-12-14 21:39:27.818 AniSyns[36952:107075] /Users/runner/Library/Developer/CoreSimulator/Devices/3A3833F0-9ECC-41F1-AACC-C86662581AFB/data/Containers/Bundle/Application/488B5ACF-538A-4300-985E-21985A53FAF6/AniSyns.app/app/anisyns/app.py:1094: DeprecationWarning: App.add_background_task is depreca
+2026-12-14 21:39:27.818 AniSyns[36952:107075]   self.add_background_task(_bg)
+2026-12-14 21:40:59.210 AniSyns[36952:107075] Scene about to leave foreground.
+2026-12-14 21:42:34.115 AniSyns[36952:107075] Scene entered background.
+2026-12-14 21:42:36.703 AniSyns[36952:107075] Scene about to enter foreground.
+2026-12-14 21:42:37.359 AniSyns[36952:107075] Scene became active.
