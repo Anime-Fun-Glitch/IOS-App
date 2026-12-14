@@ -48,10 +48,10 @@ jobs:
             T0=$(date +%s); READY=never
             for i in $(seq 1 30); do sleep 5; C=$(curl -m 4 -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8765/api/ping); if [ "$C" = 200 ]; then READY=$(( $(date +%s) - T0 )); break; fi; done
             echo "ready_after_s=$READY" > $D/result.txt
-            [ "$READY" = never ] && return
+            if [ "$READY" = never ]; then tail -60 $D/launch.txt | cut -c1-300 > $D/launch_tail.txt; return; fi
             sleep 10; echo "baseline main_age/srv_fixed/stalls: $(net)" >> $D/result.txt
             # 1) замок завантажень зайнятий 40 с + повільний ping 4 с
-            curl -m 3 -s "http://127.0.0.1:8765/api/_t/lock?sec=40" >/dev/null; curl -m 3 -s "http://127.0.0.1:8765/api/_t/ping?sec=4" >/dev/null
+            echo "hooks: $(curl -m 3 -s 'http://127.0.0.1:8765/api/_t/lock?sec=40') $(curl -m 3 -s 'http://127.0.0.1:8765/api/_t/ping?sec=4')" >> $D/result.txt
             for i in $(seq 1 12); do sleep 3; echo "lock+slowping t=$((i*3))s: $(net)" >> $D/result.txt; done
             curl -m 8 -s "http://127.0.0.1:8765/api/_t/ping?sec=0" >/dev/null
             sleep 25
@@ -68,6 +68,7 @@ jobs:
           }
           run_variant new env X=1
           run_variant old_emulation env SIMCTL_CHILD_ANISYNS_TEST_OLD=1
+          run_variant new2 env X=1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

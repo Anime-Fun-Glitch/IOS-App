@@ -697,6 +697,7 @@ def _supervisor(anime_app, ka):
     tick, prev = 0, time.time()
     _SNAP['main_ts'] = time.time()
     stall_logged = 0.0
+    quiet = 0.0
     while True:
         tick += 1
         now = time.time()
@@ -731,7 +732,9 @@ def _supervisor(anime_app, ka):
             pass
         try:  # головний потік «мовчить» >10 с, хоча сам наглядач працює безперервно → дамп стеків усіх потоків (що саме блокує)
             mt = _SNAP['main_ts']
-            if mt and gap < 3 and time.time() - mt > 10 and time.time() - stall_logged > 60:
+            if gap > 3:  # наглядач сам спав (процес заморожений iOS) — після пробудження дамо головному потоку 15 с на відповідь
+                quiet = time.time() + 15
+            if mt and time.time() > quiet and time.time() - mt > 10 and time.time() - stall_logged > 60:
                 stall_logged = time.time()
                 _SNAP['stalls'] += 1
                 import faulthandler
@@ -903,7 +906,9 @@ async def _inset_loop(app, wv, view):
             pass
         if _old:
             try:
-                anime_app.server_alive(); anime_app.bg_needed(); anime_app.island_state()
+                anime_app.server_alive()
+                with anime_app.JOB_LOCK:  # так само блокувались bg_needed()/island_state() (беруть JOB_LOCK)
+                    pass
             except Exception:
                 pass
         try:
