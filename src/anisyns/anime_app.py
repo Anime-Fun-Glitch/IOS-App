@@ -7929,8 +7929,9 @@ def api_add(token, dub, temp=False, sources=None, preview_of=None):
   _note_eps(library[key], dub, eps)
   _dub_snaps(library[key], info)
   try:  # сторінку сайту вже прочитано — не читаємо вдруге при першому відтворенні (раніше для тимчасового аніме це були зайві секунди)
-    if library[key].get('dubbing') == dub:  # лише якщо озвучка запису збігається з тією, для якої зібрано серії
-      INFO_CACHE[(_kid(key), dub)] = (time.time(), {x['ordinal']: x for x in eps})
+    _ts = time.time()  # озвучок може бути багато — серії для кожної рахуємо локально з тієї ж сторінки (без мережі)
+    for _d in (list(dubs) or [None]):
+      INFO_CACHE[(_kid(key), _d)] = (_ts, {x['ordinal']: x for x in _eps_for(info, _d)})
   except Exception:
     pass
   lib_save()
@@ -10096,7 +10097,7 @@ def _seg_max():
 SEG_INFLIGHT = set()
 SEGSTAT = collections.deque(maxlen=600)  # діагностика плеєра: (час, вид, секунд, байт) для /api/segstat
 SEG_LOCK = threading.Lock()
-PREFETCH = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+PREFETCH = concurrent.futures.ThreadPoolExecutor(max_workers=8)
 
 
 def _seg_type(url, ctype=''):
@@ -10761,6 +10762,10 @@ def api_stream(kid, n, quality, dub=None, force=False):
           'quality': q, 'player': player, 'skips': ep.get('skips') or _get_skips(e, n, dub), 'quals': quals, 'dub': eff or '', 'dq': dq}
 
 
+def _pf_win():
+  return 14 if PC_APP else 8  # скільки сегментів читаємо наперед (ПК: більше пам'яті й каналу)
+
+
 def _rewrite_playlist(text, base, sid):
   segs = []
 
@@ -10785,8 +10790,8 @@ def _rewrite_playlist(text, base, sid):
     segs = []  # сегменти — діапазони одного файлу: кешувати цілий файл не можна, віддаємо як є (Range іде до CDN)
   if st is not None and segs:  # запам'ятовуємо порядок, щоб читати наперед
     for i, u in enumerate(segs):
-      st['next'][u] = segs[i + 1:i + 9]
-    _prefetch(segs[:4], st['headers'])
+      st['next'][u] = segs[i + 1:i + 1 + _pf_win()]
+    _prefetch(segs[:6], st['headers'])
   return '\n'.join(out) + '\n'
 
 
@@ -22230,6 +22235,16 @@ V.addEventListener('seeked', () => {
   setTimeout(() => { if (!S.cur || V.seeking || Math.abs(V.currentTime - t0) > 0.6 + (was ? 1 : 0)) return; if (V.paused && vfr() <= f0 && !WD.nudged) { WD.nudged = 1; seekNudge('після перемотки, пауза'); setTimeout(() => { WD.nudged = 0; }, 1500); } }, 350);
 });
 V.addEventListener('play', () => { if (Date.now() - WD.seekT < 4000) WD.fstuck = 1; });
+/* журнал зупинок: скільки тривала, скільки буфера лишалось — щоб було видно, мережа це чи плеєр */
+const STL = {t: 0, buf: 0, n: 0};
+V.addEventListener('waiting', () => {
+  if (STL.t || !S.cur || V.seeking || V.paused || V.currentTime < 1) return;
+  const b = V.buffered; STL.t = Date.now(); STL.buf = b.length ? b.end(b.length - 1) - V.currentTime : 0;
+});
+['playing', 'canplay'].forEach(e => V.addEventListener(e, () => {
+  if (!STL.t) return; const d = (Date.now() - STL.t) / 1000; STL.t = 0;
+  if (d >= 1.2) { STL.n++; pev('зупинка ' + d.toFixed(1) + ' с (буфер наперед був ' + STL.buf.toFixed(1) + ' с, №' + STL.n + ', ' + (CURSRC ? CURSRC.type : '') + ')', 'warn'); }
+}));
 setInterval(() => {
   if (!S.cur || !CURSRC || document.hidden || V.paused || V.ended || V.seeking || pipOn() || V.webkitDisplayingFullscreen) { WD.t = -1; WD.stuck = 0; WD.fstuck = 0; return; }
   const t = V.currentTime, f = vfr();
