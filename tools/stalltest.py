@@ -137,6 +137,20 @@ for name, url, dubwant in TARGETS:
         name, res.get('t_open'), res.get('t_stream_first'), res.get('t_stream_again'), res.get('t_stream_cold'), res.get('chrome'),
         (pl.get('info') or {}).get('canHls'), pl.get('started'), len(st), sum(b - a for a, b in st), res.get('error', '')[-300:] or pl.get('err'))
     print(line, flush=True)
+    try:
+        rows = res.get('segstat') or []
+        f = [r for r in rows if r[1] == 'fetch']
+        sv = [r for r in rows if r[1].startswith('serve')]
+        import collections as _c
+        kinds = _c.Counter(r[1] for r in sv)
+        print('  segs fetch=%d mean=%.2fs max=%.2fs avgsize=%.0fKB | serve kinds=%s max_wait=%.2fs' % (
+            len(f), sum(r[2] for r in f) / max(1, len(f)), max([r[2] for r in f] or [0]), sum(r[3] for r in f) / max(1, len(f)) / 1024, dict(kinds), max([r[2] for r in sv] or [0])), flush=True)
+        print('  calls open=%s first=%s cold=%s dubs=%s dub=%s n=%s type=%s q=%s quals=%s' % (res.get('open_fetch_info'), res.get('first_calls'), res.get('cold_calls'), res.get('dubs'), res.get('dub'), res.get('n'), res.get('first_type'), res.get('first_q'), res.get('quals')), flush=True)
+        print('  open stages=%s' % (res.get('open_stages'),), flush=True)
+        print('  samples(t,cur,ready,buf)=%s' % ([x for x in (pl.get('samples') or [])][::10],), flush=True)
+        print('  stalls=%s ev_head=%s' % (st, (pl.get('ev') or [])[:8]), flush=True)
+    except Exception as ex2:
+        print('  summary err', ex2, flush=True)
     summary.append(line)
 open(os.path.join(OUT, 'summary.txt'), 'w', encoding='utf8').write('\n'.join(summary) + '\n')
 os._exit(0)
