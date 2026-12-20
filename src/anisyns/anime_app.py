@@ -7928,6 +7928,11 @@ def api_add(token, dub, temp=False, sources=None, preview_of=None):
     _merge_sources(library[key], [{'url': url, 'title': info['title']}] + list(sources or []))
   _note_eps(library[key], dub, eps)
   _dub_snaps(library[key], info)
+  try:  # сторінку сайту вже прочитано — не читаємо вдруге при першому відтворенні (раніше для тимчасового аніме це були зайві секунди)
+    if library[key].get('dubbing') == dub:  # лише якщо озвучка запису збігається з тією, для якої зібрано серії
+      INFO_CACHE[(_kid(key), dub)] = (time.time(), {x['ordinal']: x for x in eps})
+  except Exception:
+    pass
   lib_save()
   if not temp and len(library[key].get('sources') or []) < 2 and net_state()['state'] != 'offline':
     threading.Thread(target=_alts_bg, args=(_kid(key),), daemon=True).start()  # у фоні шукаємо те саме аніме на інших сайтах
@@ -8073,6 +8078,24 @@ def _task_run(fn, stage):
   return {'task': tid}
 
 
+def _bg_warm(kid):
+  """Одразу після відкриття аніме готуємо посилання першої невидимої серії (сторінка + плеєр) — натискання «Дивитись» стартує миттєво.
+  Раніше це робив лише браузер через 1,2 с після відкриття сторінки й не завжди (занадто зайнята мережа)."""
+  def run():
+    try:
+      if net_state()['state'] == 'offline':
+        return
+      key, e = _find(kid)
+      known = sorted(e.get('known') or [])
+      seen = set(e.get('watched') or [])
+      n = next((x for x in known if x not in seen), known[0] if known else None)
+      if n is not None and not _is_downloaded(e, n, None):
+        _get_ep(kid, e, n)
+    except Exception:
+      pass
+  threading.Thread(target=run, daemon=True).start()
+
+
 def _open_existing(k, x, url, srcs, explicit):
   """Аніме вже є: додаємо джерела; якщо сайт обрано явно (фільтр пошуку) і він інший — перемикаємо запис на нього."""
   with LOCK:
@@ -8081,6 +8104,7 @@ def _open_existing(k, x, url, srcs, explicit):
     _merge_sources(x, srcs + [{'url': url, 'title': (srcs[0].get('title') if srcs else '') or x.get('title') or ''}])
   lib_save()
   kid = _kid(k)
+  _bg_warm(kid)
   return {'task': None, 'id': kid}
 
 
@@ -8134,6 +8158,7 @@ def api_open_start(url, sources, explicit=False):
     if not res['can_add']:
       raise ValueError(res['hint'])
     r = api_add(res['token'], None, temp=True, sources=srcs)
+    _bg_warm(r['id'])
     return {'id': r['id']}
   return _task_run(go, 'Підключаюсь до сайту…')
 
@@ -10130,6 +10155,95 @@ def _seg_get(url, hdrs):
     return SEG_CACHE.get(url)
 
 
+_NET_FAULT = None  # лише для тестів: імітація повільного CDN — функція (url, фаза, байт)
+SEG_EST = [2.0]  # ковзне середнє часу завантаження сегмента (с) — від нього залежить, коли стартувати другий запит
+
+
+class _Dl:  # мінімальна «відповідь» (як requests.Response) для хеджованого завантаження
+  def __init__(self, code, content, headers):
+    self.status_code, self.content, self.headers = code, content, headers
+
+
+def _dl_once(url, hdrs, cancel):
+  """Одне завантаження сегмента; перериває читання, щойно інший запит уже виграв (cancel)."""
+  if _NET_FAULT:
+    _NET_FAULT(url, 'pre', 0)
+  r = SESS.get(url, headers=hdrs, timeout=(6, 12), stream=True)
+  try:
+    if r.status_code not in (200, 206):
+      return _Dl(r.status_code, b'', r.headers)
+    buf = []
+    for chunk in r.iter_content(65536):
+      if cancel.is_set():
+        return None
+      buf.append(chunk)
+    data = b''.join(buf)
+  finally:
+    r.close()
+  if _NET_FAULT:
+    _NET_FAULT(url, 'post', len(data))
+  return _Dl(r.status_code, data, r.headers)
+
+
+def _dl_hedged(url, hdrs, max_par=3):
+  """Сегмент із «хеджуванням»: якщо відповідь довша за ~2,2× типового часу — паралельно йде ще запит (CDN дає інший вузол), перемагає перший.
+  Раніше повільний вузол тримав плеєр, поки не спливе таймаут читання (30 с), і плеєр «зупинявся й докачував»."""
+  import queue as _q
+  done = _q.Queue()
+  cancel = threading.Event()
+  n = [0]
+
+  def run():
+    try:
+      done.put(_dl_once(url, hdrs, cancel))
+    except Exception as ex:
+      done.put(ex)
+
+  def launch():
+    n[0] += 1
+    threading.Thread(target=run, daemon=True).start()
+
+  t0 = time.time()
+  launch()
+  hedge = min(12.0, max(3.0, 2.2 * SEG_EST[0]))
+  fails, last = 0, None
+  deadline = t0 + 75
+  while time.time() < deadline:
+    try:
+      r = done.get(timeout=hedge)
+    except _q.Empty:
+      if n[0] < max_par:
+        launch()
+        dbg_log('warn', 'hls: повільний сегмент (%.1f с) — паралельний запит %d: %s' % (time.time() - t0, n[0], url[-60:]))
+      continue
+    if isinstance(r, Exception) or r is None:
+      fails += 1
+      last = r
+      if fails >= n[0]:
+        if fails >= 3:
+          break
+        time.sleep(0.2 * fails)
+        launch()
+      continue
+    if r.status_code in (200, 206) and r.content:
+      cancel.set()
+      el = time.time() - t0
+      SEG_EST[0] = 0.8 * SEG_EST[0] + 0.2 * min(el, 20.0)
+      return r
+    fails += 1
+    last = r
+    if fails >= n[0]:
+      if fails >= 3 or r.status_code in (400, 401, 403, 404, 410, 416):
+        cancel.set()
+        return r
+      time.sleep(0.2 * fails)
+      launch()
+  cancel.set()
+  if isinstance(last, Exception):
+    raise last
+  return last
+
+
 def _seg_fetch(url, hdrs):
   with SEG_LOCK:
     if url in SEG_CACHE or url in SEG_INFLIGHT:
@@ -10137,7 +10251,9 @@ def _seg_fetch(url, hdrs):
     SEG_INFLIGHT.add(url)
   try:
     _t0 = time.time()
-    r = _up_get(url, {**HEADERS, **hdrs}, tries=2)
+    r = _dl_hedged(url, {**HEADERS, **hdrs})
+    if r is None or (r.status_code not in (200, 206) and r.status_code not in (400, 401, 403, 404, 410, 416)):
+      r = _up_get(url, {**HEADERS, **hdrs}, tries=2)
     SEGSTAT.append((round(_t0, 2), 'fetch', round(time.time() - _t0, 2), len(r.content or b''), r.status_code))
     if r.status_code == 200 and r.content:
       with SEG_LOCK:
