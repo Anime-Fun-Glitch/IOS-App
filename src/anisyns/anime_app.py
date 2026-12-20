@@ -7929,6 +7929,12 @@ def api_add(token, dub, temp=False, sources=None, preview_of=None):
     _merge_sources(library[key], [{'url': url, 'title': info['title']}] + list(sources or []))
   _note_eps(library[key], dub, eps)
   _dub_snaps(library[key], info)
+  try:  # сторінку сайту вже прочитано — не читаємо вдруге при першому відтворенні (раніше для тимчасового аніме це були зайві секунди)
+    _ts = time.time()  # озвучок може бути багато — серії для кожної рахуємо локально з тієї ж сторінки (без мережі)
+    for _d in (list(dubs) or [None]):
+      INFO_CACHE[(_kid(key), _d)] = (_ts, {x['ordinal']: x for x in _eps_for(info, _d)})
+  except Exception:
+    pass
   lib_save()
   if not temp and len(library[key].get('sources') or []) < 2 and net_state()['state'] != 'offline':
     threading.Thread(target=_alts_bg, args=(_kid(key),), daemon=True).start()  # у фоні шукаємо те саме аніме на інших сайтах
@@ -8074,6 +8080,24 @@ def _task_run(fn, stage):
   return {'task': tid}
 
 
+def _bg_warm(kid):
+  """Одразу після відкриття аніме готуємо посилання першої невидимої серії (сторінка + плеєр) — натискання «Дивитись» стартує миттєво.
+  Раніше це робив лише браузер через 1,2 с після відкриття сторінки й не завжди (занадто зайнята мережа)."""
+  def run():
+    try:
+      if net_state()['state'] == 'offline':
+        return
+      key, e = _find(kid)
+      known = sorted(e.get('known') or [])
+      seen = set(e.get('watched') or [])
+      n = next((x for x in known if x not in seen), known[0] if known else None)
+      if n is not None and not _is_downloaded(e, n, None):
+        _get_ep(kid, e, n)
+    except Exception:
+      pass
+  threading.Thread(target=run, daemon=True).start()
+
+
 def _open_existing(k, x, url, srcs, explicit):
   """Аніме вже є: додаємо джерела; якщо сайт обрано явно (фільтр пошуку) і він інший — перемикаємо запис на нього."""
   with LOCK:
@@ -8082,6 +8106,7 @@ def _open_existing(k, x, url, srcs, explicit):
     _merge_sources(x, srcs + [{'url': url, 'title': (srcs[0].get('title') if srcs else '') or x.get('title') or ''}])
   lib_save()
   kid = _kid(k)
+  _bg_warm(kid)
   return {'task': None, 'id': kid}
 
 
@@ -8135,6 +8160,7 @@ def api_open_start(url, sources, explicit=False):
     if not res['can_add']:
       raise ValueError(res['hint'])
     r = api_add(res['token'], None, temp=True, sources=srcs)
+    _bg_warm(r['id'])
     return {'id': r['id']}
   return _task_run(go, 'Підключаюсь до сайту…')
 
@@ -10070,8 +10096,9 @@ SEG_MAX = 80 * 1024 * 1024
 def _seg_max():
   return (220 if PC_APP else 80) * 1024 * 1024  # на ПК пам'яті вдосталь — тримаємо більше сегментів 1080p наперед
 SEG_INFLIGHT = set()
+SEGSTAT = collections.deque(maxlen=600)  # діагностика плеєра: (час, вид, секунд, байт) для /api/segstat
 SEG_LOCK = threading.Lock()
-PREFETCH = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+PREFETCH = concurrent.futures.ThreadPoolExecutor(max_workers=8)
 
 
 def _seg_type(url, ctype=''):
@@ -10130,13 +10157,106 @@ def _seg_get(url, hdrs):
     return SEG_CACHE.get(url)
 
 
+_NET_FAULT = None  # лише для тестів: імітація повільного CDN — функція (url, фаза, байт)
+SEG_EST = [2.0]  # ковзне середнє часу завантаження сегмента (с) — від нього залежить, коли стартувати другий запит
+
+
+class _Dl:  # мінімальна «відповідь» (як requests.Response) для хеджованого завантаження
+  def __init__(self, code, content, headers):
+    self.status_code, self.content, self.headers = code, content, headers
+
+
+def _dl_once(url, hdrs, cancel):
+  """Одне завантаження сегмента; перериває читання, щойно інший запит уже виграв (cancel)."""
+  if _NET_FAULT:
+    _NET_FAULT(url, 'pre', 0)
+  r = SESS.get(url, headers=hdrs, timeout=(6, 12), stream=True)
+  try:
+    if r.status_code not in (200, 206):
+      return _Dl(r.status_code, b'', r.headers)
+    buf = []
+    for chunk in r.iter_content(65536):
+      if cancel.is_set():
+        return None
+      buf.append(chunk)
+    data = b''.join(buf)
+  finally:
+    r.close()
+  if _NET_FAULT:
+    _NET_FAULT(url, 'post', len(data))
+  return _Dl(r.status_code, data, r.headers)
+
+
+def _dl_hedged(url, hdrs, max_par=3):
+  """Сегмент із «хеджуванням»: якщо відповідь довша за ~2,2× типового часу — паралельно йде ще запит (CDN дає інший вузол), перемагає перший.
+  Раніше повільний вузол тримав плеєр, поки не спливе таймаут читання (30 с), і плеєр «зупинявся й докачував»."""
+  import queue as _q
+  done = _q.Queue()
+  cancel = threading.Event()
+  n = [0]
+
+  def run():
+    try:
+      done.put(_dl_once(url, hdrs, cancel))
+    except Exception as ex:
+      done.put(ex)
+
+  def launch():
+    n[0] += 1
+    threading.Thread(target=run, daemon=True).start()
+
+  t0 = time.time()
+  launch()
+  hedge = min(12.0, max(3.0, 2.2 * SEG_EST[0]))
+  fails, last = 0, None
+  deadline = t0 + 75
+  while time.time() < deadline:
+    try:
+      r = done.get(timeout=hedge)
+    except _q.Empty:
+      if n[0] < max_par:
+        launch()
+        dbg_log('warn', 'hls: повільний сегмент (%.1f с) — паралельний запит %d: %s' % (time.time() - t0, n[0], url[-60:]))
+      continue
+    if isinstance(r, Exception) or r is None:
+      fails += 1
+      last = r
+      if fails >= n[0]:
+        if fails >= 3:
+          break
+        time.sleep(0.2 * fails)
+        launch()
+      continue
+    if r.status_code in (200, 206) and r.content:
+      cancel.set()
+      el = time.time() - t0
+      SEG_EST[0] = 0.8 * SEG_EST[0] + 0.2 * min(el, 20.0)
+      return r
+    fails += 1
+    last = r
+    if fails >= n[0]:
+      if fails >= 3 or r.status_code in (400, 401, 403, 404, 410, 416):
+        cancel.set()
+        return r
+      time.sleep(0.2 * fails)
+      launch()
+  cancel.set()
+  if isinstance(last, Exception):
+    raise last
+  return last
+
+
 def _seg_fetch(url, hdrs):
   with SEG_LOCK:
     if url in SEG_CACHE or url in SEG_INFLIGHT:
       return
     SEG_INFLIGHT.add(url)
   try:
-    r = _up_get(url, {**HEADERS, **hdrs}, tries=2)
+    _t0 = time.time()
+    r = _dl_hedged(url, {**HEADERS, **hdrs})
+    if r is None or (r.status_code not in (200, 206) and r.status_code not in (400, 401, 403, 404, 410, 416)):
+      r = _up_get(url, {**HEADERS, **hdrs}, tries=2)
+    SEGSTAT.append((round(_t0, 2), 'fetch', round(time.time() - _t0, 2), len(r.content or b''), r.status_code))
     if r.status_code == 200 and r.content:
       with SEG_LOCK:
         SEG_CACHE[url] = (r.content, _seg_type(url, r.headers.get('content-type') or ''))
@@ -10643,6 +10763,10 @@ def api_stream(kid, n, quality, dub=None, force=False):
           'quality': q, 'player': player, 'skips': ep.get('skips') or _get_skips(e, n, dub), 'quals': quals, 'dub': eff or '', 'dq': dq}
 
 
+def _pf_win():
+  return 14 if PC_APP else 8  # скільки сегментів читаємо наперед (ПК: більше пам'яті й каналу)
+
+
 def _rewrite_playlist(text, base, sid):
   segs = []
 
@@ -10667,8 +10791,8 @@ def _rewrite_playlist(text, base, sid):
     segs = []  # сегменти — діапазони одного файлу: кешувати цілий файл не можна, віддаємо як є (Range іде до CDN)
   if st is not None and segs:  # запам'ятовуємо порядок, щоб читати наперед
     for i, u in enumerate(segs):
-      st['next'][u] = segs[i + 1:i + 9]
-    _prefetch(segs[:4], st['headers'])
+      st['next'][u] = segs[i + 1:i + 1 + _pf_win()]
+    _prefetch(segs[:6], st['headers'])
   return '\n'.join(out) + '\n'
 
 
@@ -10832,6 +10956,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(api_site_tab(q.get('id'), q.get('tab'), q.get('page')))
       if p == '/api/skips':
         return self._json(api_skips(q.get('id'), q.get('n')))
+      if p == '/api/segstat':
+        return self._json({'rows': list(SEGSTAT)})
       if p == '/api/stream':
         return self._json(api_stream(q.get('id'), q.get('n'), q.get('q') or '720p', q.get('dub'), q.get('force') == '1'))
       if p == '/api/autocheck':
@@ -11093,7 +11219,11 @@ class Handler(BaseHTTPRequestHandler):
     hdrs = {**HEADERS, **st['headers']}
     rng = self.headers.get('Range')
     if url in st['next']:  # сегмент HLS: завжди віддаємо з кешу (Range теж) — CDN AniLiberty на кожен сегмент дає 302 на випадковий вузол (+0.3–0.7 с), повторювати це не можна
+      _t0 = time.time()
+      with SEG_LOCK:
+        _kind = 'hit' if url in SEG_CACHE else ('wait' if url in SEG_INFLIGHT else 'miss')
       hit = _seg_get(url, st['headers'])
+      SEGSTAT.append((round(_t0, 2), 'serve-' + _kind, round(time.time() - _t0, 2), len(hit[0]) if hit else 0, 0))
       if hit:
         data, ct = hit
         _prefetch(st['next'].get(url, []), st['headers'])
@@ -22118,6 +22248,16 @@ V.addEventListener('seeked', () => {
   setTimeout(() => { if (!S.cur || V.seeking || Math.abs(V.currentTime - t0) > 0.6 + (was ? 1 : 0)) return; if (V.paused && vfr() <= f0 && !WD.nudged) { WD.nudged = 1; seekNudge('після перемотки, пауза'); setTimeout(() => { WD.nudged = 0; }, 1500); } }, 350);
 });
 V.addEventListener('play', () => { if (Date.now() - WD.seekT < 4000) WD.fstuck = 1; });
+/* журнал зупинок: скільки тривала, скільки буфера лишалось — щоб було видно, мережа це чи плеєр */
+const STL = {t: 0, buf: 0, n: 0};
+V.addEventListener('waiting', () => {
+  if (STL.t || !S.cur || V.seeking || V.paused || V.currentTime < 1) return;
+  const b = V.buffered; STL.t = Date.now(); STL.buf = b.length ? b.end(b.length - 1) - V.currentTime : 0;
+});
+['playing', 'canplay'].forEach(e => V.addEventListener(e, () => {
+  if (!STL.t) return; const d = (Date.now() - STL.t) / 1000; STL.t = 0;
+  if (d >= 1.2) { STL.n++; pev('зупинка ' + d.toFixed(1) + ' с (буфер наперед був ' + STL.buf.toFixed(1) + ' с, №' + STL.n + ', ' + (CURSRC ? CURSRC.type : '') + ')', 'warn'); }
+}));
 setInterval(() => {
   if (!S.cur || !CURSRC || document.hidden || V.paused || V.ended || V.seeking || pipOn() || V.webkitDisplayingFullscreen) { WD.t = -1; WD.stuck = 0; WD.fstuck = 0; return; }
   const t = V.currentTime, f = vfr();
