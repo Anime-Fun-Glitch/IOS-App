@@ -1,19 +1,30 @@
 name: Player stall test (Windows)
 on:
-  workflow_dispatch:
-    inputs:
-      secs:
-        description: 'seconds of playback per title'
-        default: '150'
   push:
     branches: ['stalltest']
     paths: ['.github/workflows/stall-test.yml']
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: base-clean, ref: e546df8, net: clean, titles: 'jojo,clover', secs: 100}
+          - {name: fixed-clean, ref: origin/fix-stall, net: clean, titles: 'jojo,clover', secs: 100}
+          - {name: base-flaky, ref: e546df8, net: flaky, titles: 'jojo', secs: 240}
+          - {name: fixed-flaky, ref: origin/fix-stall, net: flaky, titles: 'jojo', secs: 240}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Source version
+        shell: bash
+        run: |
+          git fetch origin fix-stall
+          git checkout ${{ matrix.ref }} -- src
+          git log -1 --format=%h ${{ matrix.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -26,13 +37,8 @@ jobs:
         shell: bash
         env:
           PYTHONUTF8: '1'
+          NETMODE: ${{ matrix.net }}
+          TITLES: ${{ matrix.titles }}
         run: |
           mkdir -p out
-          python tools/stalltest.py out ${{ github.event.inputs.secs || '150' }} 2>&1 | tee out/log.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: stall-results
-          path: out
-# run1
-# run2
+          python tools/stalltest.py out ${{ matrix.secs }} 2>&1 | tee out/log.txt

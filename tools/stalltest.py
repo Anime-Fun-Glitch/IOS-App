@@ -9,7 +9,12 @@ import anime_app as A
 OUT = sys.argv[1] if len(sys.argv) > 1 else 'out'
 PLAY_S = int(sys.argv[2]) if len(sys.argv) > 2 else 150
 ONLY = sys.argv[3] if len(sys.argv) > 3 else ''
+NETMODE = os.environ.get('NETMODE', 'clean')
+import random
+RNG = random.Random(42)
+CAP = [0.0]  # байт/с на одне з'єднання (режим capped)
 os.makedirs(OUT, exist_ok=True)
+import re
 A.BASE_DIR = tempfile.mkdtemp(prefix='anis_')
 A.PC_APP = True
 A.PORT = 8765
@@ -25,6 +30,41 @@ def _fi(url, *a, **k):
     finally:
         CALLS.append(('fetch_info', url[:70], round(time.time() - t, 2)))
 A.fetch_info = _fi
+
+
+def _is_seg(url):
+    return '.m3u8' not in url.split('?')[0].lower()
+
+
+def fault(url, phase='pre', size=0):
+    """Імітація поганого CDN: flaky — частина вузлів «мовчить» 15–40 с; capped — швидкість одного з'єднання обмежена."""
+    if not _is_seg(url) or NETMODE == 'clean':
+        return
+    if NETMODE == 'flaky' and phase == 'pre':
+        time.sleep(0.4 + RNG.random() * 0.4)
+        if RNG.random() < 0.18:
+            time.sleep(RNG.uniform(15, 40))
+    if NETMODE == 'capped' and CAP[0]:
+        if phase == 'pre':
+            time.sleep(0.5)
+        elif phase == 'post':
+            time.sleep(size / CAP[0])
+
+
+_orig_up = A._up_get
+def _up_wrapped(url, hdrs, stream=False, tries=3):
+    fault(url, 'pre')
+    r = _orig_up(url, hdrs, stream=stream, tries=tries)
+    try:
+        if not stream:
+            fault(url, 'post', len(r.content))
+    except Exception:
+        pass
+    return r
+if NETMODE != 'clean':
+    A._up_get = _up_wrapped
+    if hasattr(A, '_NET_FAULT'):
+        A._NET_FAULT = fault
 
 A.start()
 time.sleep(2)
@@ -62,6 +102,7 @@ def stream(kid, n, dub, q='720p'):
     return r, round(time.time() - t, 2), CALLS[c0:]
 
 
+TITLES = [x for x in os.environ.get('TITLES', 'jojo,clover').split(',') if x]
 TARGETS = [
     ('jojo', 'https://aniliberty.top/anime/releases/steel-ball-run-jojo-no-kimyou-na-bouken', None),
     ('clover', 'https://ru.yummyani.me/catalog/item/black-clover-2nd-season', 'anidub'),
@@ -96,6 +137,8 @@ summary = []
 for name, url, dubwant in TARGETS:
     if ONLY and ONLY != name:
         continue
+    if name not in TITLES:
+        continue
     res = {'name': name, 'url': url}
     try:
         CALLS.clear()
@@ -117,6 +160,24 @@ for name, url, dubwant in TARGETS:
         A.INFO_CACHE.clear()  # холодний кеш (як після перезапуску програми)
         s3, t3, c3 = stream(kid, n, dub)
         res.update(t_stream_cold=t3, cold_calls=c3)
+        # довжина сегмента й бітрейт (для режиму capped) — міряємо БЕЗ збоїв
+        try:
+            pl_txt = urllib.request.urlopen(B + s3['url'], timeout=30).read().decode()
+            if 'EXT-X-STREAM-INF' in pl_txt:
+                sub = [l for l in pl_txt.splitlines() if l and not l.startswith('#')][0]
+                pl_txt = urllib.request.urlopen(B + sub, timeout=30).read().decode()
+            durs = [float(m) for m in re.findall(r'#EXTINF:([\d.]+)', pl_txt)]
+            segs0 = [l for l in pl_txt.splitlines() if l and not l.startswith('#')]
+            res['nseg'], res['seg_dur'] = len(durs), (sum(durs) / len(durs) if durs else 0)
+            if NETMODE == 'capped' and segs0:
+                sz = len(urllib.request.urlopen(B + segs0[0], timeout=60).read())
+                res['seg_bytes'] = sz
+                CAP[0] = 0.6 * sz / max(1.0, res['seg_dur'])
+                res['cap_Bps'] = CAP[0]
+        except Exception as ex3:
+            res['plerr'] = str(ex3)
+        with A.SEG_LOCK:
+            A.SEG_CACHE.clear(); A.SEG_BYTES[0] = 0
         A.SEGSTAT.clear()
         with sync_playwright() as p:
             br = p.chromium.launch(channel='chrome', args=['--autoplay-policy=no-user-gesture-required'])
@@ -130,11 +191,11 @@ for name, url, dubwant in TARGETS:
     except Exception as ex:
         import traceback
         res['error'] = traceback.format_exc()
-    json.dump(res, open(os.path.join(OUT, name + '.json'), 'w', encoding='utf8'), ensure_ascii=False, indent=1, default=str)
+    json.dump(res, open(os.path.join(OUT, name + '_' + NETMODE + '.json'), 'w', encoding='utf8'), ensure_ascii=False, indent=1, default=str)
     pl = res.get('play') or {}
     st = pl.get('stalls') or []
-    line = '%s: open=%ss first_stream=%ss again=%ss cold=%ss | chrome=%s canHls=%r started=%s stalls=%d total_stall=%.1fs err=%s' % (
-        name, res.get('t_open'), res.get('t_stream_first'), res.get('t_stream_again'), res.get('t_stream_cold'), res.get('chrome'),
+    line = '[%s] %s: open=%ss first_stream=%ss again=%ss cold=%ss | chrome=%s canHls=%r started=%s stalls=%d total_stall=%.1fs err=%s' % (
+        NETMODE, name, res.get('t_open'), res.get('t_stream_first'), res.get('t_stream_again'), res.get('t_stream_cold'), res.get('chrome'),
         (pl.get('info') or {}).get('canHls'), pl.get('started'), len(st), sum(b - a for a, b in st), res.get('error', '')[-300:] or pl.get('err'))
     print(line, flush=True)
     try:
@@ -146,7 +207,7 @@ for name, url, dubwant in TARGETS:
         print('  segs fetch=%d mean=%.2fs max=%.2fs avgsize=%.0fKB | serve kinds=%s max_wait=%.2fs' % (
             len(f), sum(r[2] for r in f) / max(1, len(f)), max([r[2] for r in f] or [0]), sum(r[3] for r in f) / max(1, len(f)) / 1024, dict(kinds), max([r[2] for r in sv] or [0])), flush=True)
         print('  calls open=%s first=%s cold=%s dubs=%s dub=%s n=%s type=%s q=%s quals=%s' % (res.get('open_fetch_info'), res.get('first_calls'), res.get('cold_calls'), res.get('dubs'), res.get('dub'), res.get('n'), res.get('first_type'), res.get('first_q'), res.get('quals')), flush=True)
-        print('  open stages=%s' % (res.get('open_stages'),), flush=True)
+        print('  open stages=%s nseg=%s seg_dur=%s seg_bytes=%s cap=%s' % (res.get('open_stages'), res.get('nseg'), res.get('seg_dur'), res.get('seg_bytes'), res.get('cap_Bps')), flush=True)
         print('  samples(t,cur,ready,buf)=%s' % ([x for x in (pl.get('samples') or [])][::10],), flush=True)
         print('  stalls=%s ev_head=%s' % (st, (pl.get('ev') or [])[:8]), flush=True)
     except Exception as ex2:
