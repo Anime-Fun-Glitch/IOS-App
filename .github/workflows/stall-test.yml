@@ -15,6 +15,8 @@ jobs:
           - {name: fixed-clean, ref: origin/fix-stall, net: clean, titles: 'jojo,clover', secs: 100}
           - {name: base-flaky, ref: e546df8, net: flaky, titles: 'jojo', secs: 240}
           - {name: fixed-flaky, ref: origin/fix-stall, net: flaky, titles: 'jojo', secs: 240}
+          - {name: base-capped, ref: e546df8, net: capped, titles: 'jojo', secs: 200}
+          - {name: fixed-capped, ref: origin/fix-stall, net: capped, titles: 'jojo', secs: 200}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,3 +44,4 @@ jobs:
         run: |
           mkdir -p out
           python tools/stalltest.py out ${{ matrix.secs }} 2>&1 | tee out/log.txt
+# run3
