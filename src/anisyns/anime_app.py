@@ -10069,6 +10069,7 @@ SEG_MAX = 80 * 1024 * 1024
 def _seg_max():
   return (220 if PC_APP else 80) * 1024 * 1024  # на ПК пам'яті вдосталь — тримаємо більше сегментів 1080p наперед
 SEG_INFLIGHT = set()
+SEGSTAT = collections.deque(maxlen=600)  # діагностика плеєра: (час, вид, секунд, байт) для /api/segstat
 SEG_LOCK = threading.Lock()
 PREFETCH = concurrent.futures.ThreadPoolExecutor(max_workers=6)
 
@@ -10135,7 +10136,9 @@ def _seg_fetch(url, hdrs):
       return
     SEG_INFLIGHT.add(url)
   try:
+    _t0 = time.time()
     r = _up_get(url, {**HEADERS, **hdrs}, tries=2)
+    SEGSTAT.append((round(_t0, 2), 'fetch', round(time.time() - _t0, 2), len(r.content or b''), r.status_code))
     if r.status_code == 200 and r.content:
       with SEG_LOCK:
         SEG_CACHE[url] = (r.content, _seg_type(url, r.headers.get('content-type') or ''))
@@ -10819,6 +10822,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(api_site_tab(q.get('id'), q.get('tab'), q.get('page')))
       if p == '/api/skips':
         return self._json(api_skips(q.get('id'), q.get('n')))
+      if p == '/api/segstat':
+        return self._json({'rows': list(SEGSTAT)})
       if p == '/api/stream':
         return self._json(api_stream(q.get('id'), q.get('n'), q.get('q') or '720p', q.get('dub'), q.get('force') == '1'))
       if p == '/api/autocheck':
@@ -11080,7 +11085,11 @@ class Handler(BaseHTTPRequestHandler):
     hdrs = {**HEADERS, **st['headers']}
     rng = self.headers.get('Range')
     if url in st['next']:  # сегмент HLS: завжди віддаємо з кешу (Range теж) — CDN AniLiberty на кожен сегмент дає 302 на випадковий вузол (+0.3–0.7 с), повторювати це не можна
+      _t0 = time.time()
+      with SEG_LOCK:
+        _kind = 'hit' if url in SEG_CACHE else ('wait' if url in SEG_INFLIGHT else 'miss')
       hit = _seg_get(url, st['headers'])
+      SEGSTAT.append((round(_t0, 2), 'serve-' + _kind, round(time.time() - _t0, 2), len(hit[0]) if hit else 0, 0))
       if hit:
         data, ct = hit
         _prefetch(st['next'].get(url, []), st['headers'])
