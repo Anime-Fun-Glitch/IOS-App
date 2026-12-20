@@ -41,7 +41,9 @@ jobs:
           PYTHONUTF8: '1'
           NETMODE: ${{ matrix.net }}
           TITLES: ${{ matrix.titles }}
+          CAPBPS: '140000'
         run: |
           mkdir -p out
           python tools/stalltest.py out ${{ matrix.secs }} 2>&1 | tee out/log.txt
 # run3
+# run4

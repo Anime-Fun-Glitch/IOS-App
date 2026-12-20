@@ -1,3 +1,4 @@
+import os
 """Тест зупинок онлайн-плеєра: запускає сервер AniSyns (як на ПК), відкриває реальні тайтли, міряє
  1) час «відкрити аніме» → «серія готова» (холодний/теплий кеш) і скільки разів читається сторінка сайту;
  2) поведінку сегментів через проксі (/api/segstat);
@@ -172,7 +173,7 @@ for name, url, dubwant in TARGETS:
             if NETMODE == 'capped' and segs0:
                 sz = len(urllib.request.urlopen(B + segs0[0], timeout=60).read())
                 res['seg_bytes'] = sz
-                CAP[0] = 0.6 * sz / max(1.0, res['seg_dur'])
+                CAP[0] = float(os.environ.get('CAPBPS') or 0.6 * sz / max(1.0, res['seg_dur']))
                 res['cap_Bps'] = CAP[0]
         except Exception as ex3:
             res['plerr'] = str(ex3)
