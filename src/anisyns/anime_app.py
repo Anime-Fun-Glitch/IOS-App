@@ -17492,7 +17492,7 @@ function render() {
   const keepY = (!ENTER && S.lastRender === rkey) ? window.scrollY : -1;  // та сама сторінка перемальовується (напр. «Пам'ять» під час збереження) — не стрибаємо вгору
   if (!ENTER && S.lastRender === rkey && (r.name === 'detail' || r.name === 'home' || r.name === 'group' || r.name === 'new' || r.name === 'search' || r.name === 'sites') && root.firstChild) { try { morphInto(root, html); } catch (e) { root.innerHTML = html; } }
   else root.innerHTML = html;
-  descFit(); setTimeout(thScan, 400);
+  descFit(); setTimeout(thScan, 400); bgWatch();
   if (keepY > 0 && Math.abs(window.scrollY - keepY) > 1) window.scrollTo(0, keepY);
   const rchg = S.lastRender !== rkey;
   S.lastRender = rkey;
@@ -18752,6 +18752,16 @@ function paintLibSel() {  // вибір карток без перемальов
   });
   paintLibBar();
 }
+const BG_OK = new Set();  // обкладинки, що вже запросили: при перемальовуванні одразу з картинкою, без блимання
+let BG_IO = null;
+function bgWatch() {  // обкладинки карток вантажимо, коли картка наближається до екрана (запас ~1500px зверху й знизу, щоб при прокрутці не «виринали»)
+  const els = document.querySelectorAll('[data-bg]');
+  if (!els.length) return;
+  const apply = el => { const u = el.dataset.bg; if (!u) return; el.style.backgroundImage = `url('${u}')` + (el.dataset.bgs || ''); BG_OK.add(u); if (BG_OK.size > 6000) BG_OK.clear(); el.removeAttribute('data-bg'); el.__bgo = 0; if (BG_IO) BG_IO.unobserve(el); };
+  if (!('IntersectionObserver' in window)) { els.forEach(apply); return; }
+  if (!BG_IO) BG_IO = new IntersectionObserver(es => es.forEach(en => { if (en.isIntersecting) apply(en.target); }), {rootMargin: '1500px 0px'});
+  els.forEach(el => { if (!el.__bgo) { el.__bgo = 1; BG_IO.observe(el); } });
+}
 function homeHTML() {
   const dlBadge = dlActiveN();
   const vis = visibleItems();
@@ -18921,13 +18931,14 @@ function cardHTML(it, i, demo, go, G) {
   const ejb = '';
   const cd = V.timer && nx && nx.ts ? `<div class="cd" data-c="1" data-ts="${nx.ts}" data-ep="${esc(nx.ep ?? '')}" data-approx="${nx.approx ? 1 : 0}" data-date="${nx.date_only ? 1 : 0}">${ico('clock')}<span></span></div>` : '';
   const dv = reo || demo || go || G, SEL = sel(reo);
-  const psx = x => { const q = covUrl(x); return q ? `background-image:url('${esc(q)}')` : ''; };
+  const lz = !go && !S.reorder && !demo && 'IntersectionObserver' in window;  // обкладинки лише поблизу екрана (у шторках і режимі редагування — одразу)
+  const psx = x => { const q = covUrl(x); return q ? (lz && !BG_OK.has(q) ? `" data-bg="${esc(q)}` : `background-image:url('${esc(q)}')`) : ''; };
   const rest = G ? G.m.filter(x => x !== it) : [];
   const lay = (x, c) => x ? `<i class="gl ${c}${x.archived ? ' arch' : ''}" style="${psx(x)}"></i>` : '';  // шарів стільки, скільки аніме в групі (2 аніме — 1 шар позаду)
   const layers = G ? lay(rest[1], 'l2') + lay(rest[0], 'l1') : '';
   const ttl = G ? (gname(G.m) || lname(it)) : lname(it);
   return `<${dv ? 'div' : 'a'} class="card${G ? ' gcard' : ''}${arch ? ' arch' : ''}${cardDead(it, G)}${ENTER ? ' enter' : ''}${reo ? ' reo' : ''}${SEL ? ' csel' : ''}${V.title && !(G && V.gtitle === false) ? '' : ' hidet'}" data-id="${key}"${G ? ` data-gid="${esc(G.g)}"` : ''} ${go ? 'data-act="gmopen"' : G ? (reo ? '' : 'data-act="gopen"') : dv ? '' : `href="#/a/${it.id}"`} style="--i:${Math.min(i || 0, 12)}">
-    ${G ? `<div class="gst${rest.length >= 2 ? ' g3' : ''}">${layers}` : ''}<div class="poster""${reo ? ' data-act="csel"' : ''}${demo ? ` style="background-image:linear-gradient(160deg,${it.hue})"` : p ? ` style="background-image:url('${esc(p)}'),linear-gradient(160deg,#2b2f4d,#171926)"` : ''}>
+    ${G ? `<div class="gst${rest.length >= 2 ? ' g3' : ''}">${layers}` : ''}<div class="poster""${reo ? ' data-act="csel"' : ''}${demo ? ` style="background-image:linear-gradient(160deg,${it.hue})"` : p ? (lz && !BG_OK.has(p) ? ` data-bg="${esc(p)}" data-bgs=",linear-gradient(160deg,#2b2f4d,#171926)" style="background-image:linear-gradient(160deg,#2b2f4d,#171926)"` : ` style="background-image:url('${esc(p)}'),linear-gradient(160deg,#2b2f4d,#171926)"`) : ''}>
       ${ejb}${cardDeadBadge(it, G)}
       ${arch && !reo ? `<i class="seen">${ico('check')}</i>` : ''}
       ${reo ? `<span class="cks">${SEL ? ico('check') : ''}</span>` : ''}
