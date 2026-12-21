@@ -15601,7 +15601,6 @@ body.pl #root *,body.pl #tabs *{animation:none!important;transition:none!importa
 @keyframes spin{to{transform:rotate(360deg)}}
 
 /* ---------- сітка ---------- */
-.libmore{grid-column:1/-1;height:1px;pointer-events:none}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;padding:14px}
 .card{display:block}
 .poster{position:relative;aspect-ratio:2/3;border-radius:var(--r);overflow:hidden;
@@ -17494,7 +17493,6 @@ function render() {
   if (!ENTER && S.lastRender === rkey && (r.name === 'detail' || r.name === 'home' || r.name === 'group' || r.name === 'new' || r.name === 'search' || r.name === 'sites') && root.firstChild) { try { morphInto(root, html); } catch (e) { root.innerHTML = html; } }
   else root.innerHTML = html;
   descFit(); setTimeout(thScan, 400);
-  if (r.name === 'home') libMoreWatch();
   if (keepY > 0 && Math.abs(window.scrollY - keepY) > 1) window.scrollTo(0, keepY);
   const rchg = S.lastRender !== rkey;
   S.lastRender = rkey;
@@ -18754,24 +18752,11 @@ function paintLibSel() {  // вибір карток без перемальов
   });
   paintLibBar();
 }
-const LIB_CHUNK = 120;
-let LIB_MORE_IO = null;
-function libMoreWatch() {
-  if (LIB_MORE_IO) { LIB_MORE_IO.disconnect(); LIB_MORE_IO = null; }
-  const el = document.getElementById('libmore');
-  if (!el || !('IntersectionObserver' in window)) { if (el && !('IntersectionObserver' in window)) { S.libShown = 1e9; render(); } return; }
-  LIB_MORE_IO = new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) { LIB_MORE_IO.disconnect(); LIB_MORE_IO = null; S.libShown = Math.max(S.libShown || 0, LIB_CHUNK) + LIB_CHUNK * 2; render(); } }, {rootMargin: '1800px 0px'});
-  LIB_MORE_IO.observe(el);
-}
 function homeHTML() {
   const dlBadge = dlActiveN();
   const vis = visibleItems();
   const tiles = visibleTiles();
-  const lsig = S.libTab + '|' + S.view.sort + '|' + (S.view.ongoing ? 1 : 0);
-  if (S._lsig !== lsig) { S._lsig = lsig; S.libShown = 0; }
-  const lim = S.reorder ? tiles.length : Math.min(tiles.length, Math.max(S.libShown || 0, LIB_CHUNK));  // велика бібліотека: малюємо порціями, решту підвантажуємо при прокрутці
-  S.libMore = lim < tiles.length;
-  const cards = tiles.slice(0, lim).map((t, i) => t.g ? gcardHTML(t, i) : cardHTML(t.it, i)).join('') + (S.libMore ? '<div id="libmore" class="libmore"></div>' : '');
+  const cards = tiles.map((t, i) => t.g ? gcardHTML(t, i) : cardHTML(t.it, i)).join('');
   if (S.reorder && !S.items.length) S.reorder = false;
   return `
   ${S.reorder ? `<div class="bar"><h1>Редагування</h1>${layBtns()}<button class="btn pri sm" data-act="reorder">${ico('check')} Готово</button></div>
