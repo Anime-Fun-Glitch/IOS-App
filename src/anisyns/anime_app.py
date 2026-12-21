@@ -6509,14 +6509,29 @@ def _apply_current(e, current, titles=None):
   return new
 
 
+_PIDX = {'mt': None, 'd': {}}
+_PIDX_LOCK = threading.Lock()
+
+
 def _poster_file(kid):
+  """Файл обкладинки за id. Індекс папки кешується й оновлюється лише коли змінився час папки — інакше при 1000 аніме кожен запит бібліотеки робив 1000 listdir."""
   d = os.path.join(BASE_DIR, '.cache')
-  if not os.path.isdir(d):
+  try:
+    mt = os.stat(d).st_mtime_ns
+  except OSError:
     return None
-  for fn in os.listdir(d):
-    if fn.startswith(f'poster_{kid}.') and not fn.endswith('.tmp'):
-      return os.path.join(d, fn)
-  return None
+  with _PIDX_LOCK:
+    if _PIDX.get('dir') != d or _PIDX['mt'] != mt:
+      idx = {}
+      try:
+        for fn in os.listdir(d):
+          if fn.startswith('poster_') and not fn.endswith('.tmp'):
+            idx[fn[7:].rsplit('.', 1)[0]] = fn
+      except OSError:
+        pass
+      _PIDX.update(dir=d, mt=mt, d=idx)
+    fn = _PIDX['d'].get(str(kid))
+  return os.path.join(d, fn) if fn else None
 
 
 _POSTER_OK = {}
@@ -15586,6 +15601,7 @@ body.pl #root *,body.pl #tabs *{animation:none!important;transition:none!importa
 @keyframes spin{to{transform:rotate(360deg)}}
 
 /* ---------- сітка ---------- */
+.libmore{grid-column:1/-1;height:1px;pointer-events:none}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;padding:14px}
 .card{display:block}
 .poster{position:relative;aspect-ratio:2/3;border-radius:var(--r);overflow:hidden;
@@ -17478,6 +17494,7 @@ function render() {
   if (!ENTER && S.lastRender === rkey && (r.name === 'detail' || r.name === 'home' || r.name === 'group' || r.name === 'new' || r.name === 'search' || r.name === 'sites') && root.firstChild) { try { morphInto(root, html); } catch (e) { root.innerHTML = html; } }
   else root.innerHTML = html;
   descFit(); setTimeout(thScan, 400);
+  if (r.name === 'home') libMoreWatch();
   if (keepY > 0 && Math.abs(window.scrollY - keepY) > 1) window.scrollTo(0, keepY);
   const rchg = S.lastRender !== rkey;
   S.lastRender = rkey;
@@ -18737,11 +18754,24 @@ function paintLibSel() {  // вибір карток без перемальов
   });
   paintLibBar();
 }
+const LIB_CHUNK = 120;
+let LIB_MORE_IO = null;
+function libMoreWatch() {
+  if (LIB_MORE_IO) { LIB_MORE_IO.disconnect(); LIB_MORE_IO = null; }
+  const el = document.getElementById('libmore');
+  if (!el || !('IntersectionObserver' in window)) { if (el && !('IntersectionObserver' in window)) { S.libShown = 1e9; render(); } return; }
+  LIB_MORE_IO = new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) { LIB_MORE_IO.disconnect(); LIB_MORE_IO = null; S.libShown = Math.max(S.libShown || 0, LIB_CHUNK) + LIB_CHUNK * 2; render(); } }, {rootMargin: '1800px 0px'});
+  LIB_MORE_IO.observe(el);
+}
 function homeHTML() {
   const dlBadge = dlActiveN();
   const vis = visibleItems();
   const tiles = visibleTiles();
-  const cards = tiles.map((t, i) => t.g ? gcardHTML(t, i) : cardHTML(t.it, i)).join('');
+  const lsig = S.libTab + '|' + S.view.sort + '|' + (S.view.ongoing ? 1 : 0);
+  if (S._lsig !== lsig) { S._lsig = lsig; S.libShown = 0; }
+  const lim = S.reorder ? tiles.length : Math.min(tiles.length, Math.max(S.libShown || 0, LIB_CHUNK));  // велика бібліотека: малюємо порціями, решту підвантажуємо при прокрутці
+  S.libMore = lim < tiles.length;
+  const cards = tiles.slice(0, lim).map((t, i) => t.g ? gcardHTML(t, i) : cardHTML(t.it, i)).join('') + (S.libMore ? '<div id="libmore" class="libmore"></div>' : '');
   if (S.reorder && !S.items.length) S.reorder = false;
   return `
   ${S.reorder ? `<div class="bar"><h1>Редагування</h1>${layBtns()}<button class="btn pri sm" data-act="reorder">${ico('check')} Готово</button></div>
@@ -18935,9 +18965,10 @@ function groupMembers(gid) { return gid ? S.items.filter(x => x.group === gid) :
 function visibleTiles() {  // елементи сітки: окремі картки або групи (група займає місце першого свого учасника)
   const vis = visibleItems();
   if (route().name === 'group') return vis.map(x => ({it: x}));
-  const out = [], seen = new Set();
+  const out = [], seen = new Set(), gm = new Map();  // групи збираємо за один прохід (раніше фільтр на кожну картку — квадратична робота при сотнях аніме)
+  for (const y of S.items) if (y.group) { let a = gm.get(y.group); if (!a) gm.set(y.group, a = []); a.push(y); }
   for (const x of vis) {
-    const m = x.group ? groupMembers(x.group) : [];
+    const m = x.group ? (gm.get(x.group) || []) : [];
     if (m.length < 1) { out.push({it: x}); continue; }
     if (seen.has(x.group)) continue;
     seen.add(x.group);
