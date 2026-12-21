@@ -6514,7 +6514,7 @@ def _poster_file(kid):
   if not os.path.isdir(d):
     return None
   for fn in os.listdir(d):
-    if fn.startswith(f'poster_{kid}.'):
+    if fn.startswith(f'poster_{kid}.') and not fn.endswith('.tmp'):
       return os.path.join(d, fn)
   return None
 
@@ -6539,13 +6539,7 @@ def _poster_ok(pf):
 
 def _poster_heal(kid, url):
   """Битий файл обкладинки видаляємо й тихо качаємо наново."""
-  pf = _poster_file(kid)
-  if pf and not _poster_ok(pf):
-    try:
-      os.remove(pf)
-    except OSError:
-      pass
-  if url and url.startswith('http'):
+  if url and url.startswith('http'):  # старий файл не видаляємо: його замінить нове завантаження, а не вийде — лишиться хоч щось
     threading.Thread(target=cache_poster, args=(kid, url), daemon=True).start()
 
 
@@ -6570,8 +6564,10 @@ def cache_poster(kid, url):
         ext = '.jpg'
     old = _poster_file(kid)
     path = os.path.join(_cache_dir(), f'poster_{kid}{ext}')
-    with open(path, 'wb') as f:
+    tmp_p = path + '.tmp'
+    with open(tmp_p, 'wb') as f:
       f.write(r.content)
+    os.replace(tmp_p, path)  # атомарно: читач ніколи не бачить недописаний файл (і не «лікує» його видаленням)
     if old and old != path and os.path.exists(old):
       os.remove(old)
     try:
@@ -7003,6 +6999,26 @@ def _fill_meta(key):
 
 
 POSTER_VER = 2  # версія логіки вибору обкладинки; при зміні записи оновляться самі
+
+
+def _poster_fill_missing(limit=3):
+  """Обкладинка зникла з диска (чи побилась) — докачуємо у фоні, не чекаючи перезапуску. Спершу ті, що дивились недавно."""
+  with LOCK:
+    ents = sorted(((e.get('last_watch') or 0, k, (e.get('poster_src') or (e.get('meta') or {}).get('poster'))) for k, e in library.items()
+                   if not e.get('temp')), reverse=True)
+  n = 0
+  for _, k, url in ents:
+    if n >= limit:
+      break
+    kid = _kid(k)
+    pf = _poster_file(kid)
+    if (pf and _poster_ok(pf)) or not url or not str(url).startswith('http'):
+      continue
+    n += 1
+    try:
+      cache_poster(kid, url)
+    except Exception:
+      pass
 
 
 def _poster_repair():
@@ -7571,12 +7587,28 @@ def _ac_due_at(e, hours):
   if nts:
     if nts > now:  # наступна серія ще не вийшла — чекаємо її часу (з запасом 10 хв), але не довше тижня
       return min(nts + 600, last + 7 * 86400)
-    if now - nts < 2 * 86400:  # час минув, а серії ще немає — пробуємо частіше, не рідше за годину
+    late = now - nts
+    if late < 2 * 86400:  # час минув, а серії ще немає — пробуємо частіше, не рідше за годину
       return max(nts + 600, last + min(iv, 3600))
+    if late < 14 * 86400:  # серію відклали (на сайті могли не змінити дату): раз на кілька годин
+      return last + max(iv, 6 * 3600)
+    return last + max(iv, 24 * 3600)  # затримка на тижні — раз на добу (на випадок, коли її раптом випустять)
   ref = e.get('last_new_ts') or e.get('added_ts') or now
   if now - ref > 45 * 86400:  # давно нічого нового — схоже на завершене; раз на тиждень на випадок «12/12 → 13»
     return last + 7 * 86400
+  if not nts:  # таймера взагалі нема — перевіряємо помітно рідше, ніж аніме з відомою датою
+    return last + min(max(iv * 4, 12 * 3600), 24 * 3600)
   return last + iv
+
+
+def _ac_eta(e, now):
+  """Пріоритет у черзі: чим швидше очікується серія, тим менше число. Прострочені таймери — з штрафом (чим довше, тим далі), без таймера — в кінці."""
+  nx = (e.get('meta') or {}).get('next')
+  nts = nx.get('ts') if isinstance(nx, dict) else None
+  if not nts:
+    return 1e12 + (e.get('chk_ts') or 0)
+  d = nts - now
+  return d if d >= 0 else (-d) * 4
 
 
 def _ac_pick(hours, limit):
@@ -7592,11 +7624,11 @@ def _ac_pick(hours, limit):
         e['chk_ts'] = now - random.random() * hours * 3600
       t = _ac_due_at(e, hours)
       if t <= now:
-        due.append((t, k))
+        due.append((_ac_eta(e, now), t, k))
       elif soonest is None or t < soonest:
         soonest = t
   due.sort()
-  return [k for _, k in due[:limit]], soonest
+  return [x[2] for x in due[:limit]], soonest
 
 
 def _user_busy():
@@ -7620,6 +7652,10 @@ def _autocheck_loop(gen):
     try:
       if SETTINGS.get('auto_check') and net_state()['state'] != 'offline' and not _user_busy() and not any(
           j['status'] == 'running' for j in JOBS):
+        try:
+          _poster_fill_missing()
+        except Exception:
+          pass
         keys, soonest = _ac_pick(SETTINGS.get('auto_check_hours', 3), 5)
         AC['next_run'] = int(soonest or 0) if not keys else int(time.time())
         if keys:
@@ -9187,7 +9223,7 @@ def api_notifs_clear():
 JOBS = []
 JOB_LOCK = threading.RLock()
 _worker = {'thread': None, 'threads': []}
-_BATCH = {'t0': None, 'done': 0, 'bytes': 0, 'err': 0}
+_BATCH = {'t0': None, 'done': 0, 'bytes': 0, 'err': 0, 'items': {}}
 _job_seq = [0]
 
 
@@ -9651,11 +9687,11 @@ def _worker_loop():
         if any(x['status'] == 'running' for x in JOBS):  # інші потоки ще качають — підсумок за останнім
           return
         b = dict(_BATCH)
-        _BATCH.update(t0=None, done=0, bytes=0, err=0)
+        _BATCH.update(t0=None, done=0, bytes=0, err=0, items={})
         if b['done'] or b['err']:  # черга спорожніла — підсумок
           def _nt(b=b):  # поза JOB_LOCK: _sync_state() бере SYNC_LOCK, а синхронізація бере SYNC_LOCK → JOB_LOCK (взаємне блокування)
             st0 = _sync_state()
-            notif_add('dl', count=b['done'], err=b['err'], bytes=b['bytes'], secs=int(time.time() - (b['t0'] or time.time())), dev=st0.get('name'), devid=st0.get('id'))
+            notif_add('dl', count=b['done'], what=[{'t': t, 'eps': sorted(v)} for t, v in list((b.get('items') or {}).items())[:6]], err=b['err'], bytes=b['bytes'], secs=int(time.time() - (b['t0'] or time.time())), dev=st0.get('name'), devid=st0.get('id'))
           threading.Thread(target=_nt, daemon=True).start()
         return
       if j:
@@ -9704,6 +9740,10 @@ def _worker_loop():
         j['status'], j['message'] = 'error', str(ex)[:300]
     if j['status'] == 'done':
       _BATCH['done'] += 1
+      try:
+        _BATCH['items'].setdefault(j.get('title') or '', set()).add(j['n'])
+      except Exception:
+        pass
       _BATCH['bytes'] += int(j.get('bytes_total') or j.get('bytes') or 0)
     elif j['status'] == 'error':
       _BATCH['err'] += 1
@@ -17528,7 +17568,8 @@ function tickCd() {
     let txt, cls = 'cd';
     if (diff <= 0) {
       cls += ' due';
-      txt = diff > -86400000 ? `${ep} • сьогодні` : cmp ? `${ep} • вийшла?` : `${ep} • має вийти — натисніть «Нові»`;
+      if (diff > -86400000) txt = `${ep} • сьогодні`;
+      else { const dl = Math.floor(-diff / 86400000); txt = `${ep} • затримується · ${dl} ${dl % 10 === 1 && dl % 100 !== 11 ? 'день' : (dl % 10 >= 2 && dl % 10 <= 4 && (dl % 100 < 12 || dl % 100 > 14)) ? 'дні' : 'днів'}`; cls += ' late'; }
     } else {
       const t = Math.floor(diff / 1000), d = Math.floor(t / 86400), h = Math.floor(t % 86400 / 3600), m = Math.floor(t % 3600 / 60), sec = t % 60;
       const p2 = n => String(n).padStart(2, '0');
@@ -18658,7 +18699,7 @@ function notifsHTML() {
       d = (x.msg || 'Відкрийте «Сайти та плеєри», щоб дізнатись більше') + ' · ' + ago(x.ts);
     } else {
       t = 'Завантаження завершено' + (x.devid && S.sync && x.devid !== S.sync.id && x.dev ? ' на «' + x.dev + '»' : '');
-      d = [x.count ? 'скачано ' + epsW(x.count) : '', x.bytes ? fmtSize(x.bytes) : '', x.secs ? 'за ' + fmtDur(x.secs) : '', x.err ? 'помилок: ' + x.err : ''].filter(Boolean).join(' · ') + ' · ' + ago(x.ts);
+      d = [x.what && x.what.length ? 'скачано: ' + x.what.map(w => w.t + ' — ' + (w.eps.length === 1 ? 'серія ' + w.eps[0] : 'серії ' + w.eps.slice(0, 8).join(', ') + (w.eps.length > 8 ? '…' : ''))).join('; ') : x.count ? 'скачано ' + epsW(x.count) : '', x.bytes ? fmtSize(x.bytes) : '', x.secs ? 'за ' + fmtDur(x.secs) : '', x.err ? 'помилок: ' + x.err : ''].filter(Boolean).join(' · ') + ' · ' + ago(x.ts);
     }
     const sub = x.type === 'site' ? (x.sub || ((x.key || '').startsWith('player:') ? 'player' : 'site')) : '';
     return `<button class="ntf${x.read ? '' : ' un'}${x.type === 'site' ? ' nerr n_' + sub : ''}" data-act="nopen" data-id="${x.id}" ${x.type === 'site' ? 'data-site="1"' : ''} data-kid="${esc(x.kid || '')}" data-ep="${esc((x.eps || [])[0] ?? '')}">
