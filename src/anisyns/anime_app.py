@@ -14,6 +14,7 @@ import secrets
 import socket
 import unicodedata
 import uuid
+import zlib
 import shutil
 import struct
 import subprocess
@@ -10006,7 +10007,7 @@ def net_state():
 
 
 SETTINGS = {'mobile_download': False, 'auto_skip': False, 'auto_skip_opening': True, 'auto_skip_ending': True, 'auto_next': True,
-            'auto_check': True, 'auto_check_hours': 3, 'blur_thumbs': False, 'logging': False, 'multitask': True, 'ios_player': False, 'ios_pl2': False, 'web_inapp': True, 'np_ep_cover': True, 'hide_psave': False, 'auto_arc': True, 'show_scrollbar': False,
+            'bk_cloud': False, 'auto_check': True, 'auto_check_hours': 3, 'blur_thumbs': False, 'logging': False, 'multitask': True, 'ios_player': False, 'ios_pl2': False, 'web_inapp': True, 'np_ep_cover': True, 'hide_psave': False, 'auto_arc': True, 'show_scrollbar': False,
             'bg_keep': True, 'bg_check': False, 'island': True, 'island_dl': True, 'island_check': False,
             'skip_mode': 'instant', 'vol_max': 100, 'own_vol': False, 'plain_wv': False, 'wv_reload': False, 'old_cards': False, 'pc_cursor': True, 'cursor_scale': 100, 'np_cover': 'ep', 'dub_fav': [], 'dub_prio': [], 'dub_seen': [], 'fx_style': 'blocks', 'pl_style': 'neon', 'pl_btns': 'both', 'pl_fx': True, 'dtap': True, 'dtap_pc': 'pip', 'xgest_pc': 'both', 'seek_step': 10, 'recent_min': 3, 'handoff': True, 'rc': True, 'rc_in': True, 'rc_out': True, 'dv2': False, 'dbg': False, 'dbg_remote': False, 'dbg_fab': False, 'xgest': 'both', 'client': {},
             'site_order': ['aniliberty', 'yummyani', 'animevost', 'animru'], 'site_cfg': {}, 'site_chk': {}, 'site_gone': {}, 'site_over': {}, 'view': {}}
@@ -10999,6 +11000,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(api_settings())
       if p == '/api/sync':
         return self._json(api_sync_state())
+      if p == '/api/cloud':
+        return self._json(api_cloud_state())
       if p == '/api/lastreport':
         return self._json(api_lastreport())
       if p == '/api/search_status':
@@ -11117,6 +11120,14 @@ class Handler(BaseHTTPRequestHandler):
           '/api/sync_code': lambda: api_sync_code(b.get('code')),
           '/api/sync_unpair': lambda: api_sync_unpair(b.get('id')),
           '/api/sync_now': lambda: api_sync_now(),
+          '/api/cloud_cfg': lambda: api_cloud_cfg(b),
+          '/api/cloud_now': lambda: api_cloud_now(),
+          '/api/cloud_test': lambda: api_cloud_test(),
+          '/api/cloud_off': lambda: api_cloud_off(bool(b.get('wipe'))),
+          '/api/cloud_gd_start': lambda: api_cloud_gd_start(),
+          '/api/cloud_gd_poll': lambda: api_cloud_gd_poll(),
+          '/api/sync_trust': lambda: api_sync_trust(b.get('id'), bool(b.get('on'))),
+          '/api/sync_push_data': lambda: api_sync_push_data(b.get('peer'), b.get('scope') or 'library'),
           '/api/sync_xfer': lambda: api_sync_xfer(b.get('id'), b.get('mode')),
           '/api/sync_push_settings': lambda: api_sync_push_settings(b.get('peer'), b.get('scope') or 'all'),
           '/api/sync_offer': lambda: api_sync_offer_answer(b.get('hid'), bool(b.get('ok'))),
@@ -11479,7 +11490,7 @@ def _bk_manifest():
 def _bk_collect(mode):
   """[(шлях у архіві, шлях на диску)]: дані, постери, а для режиму «all» ще й папки з відео."""
   files = []
-  for fn in (('settings.json',) if mode == 'settings' else _BK_DATA):
+  for fn in (('settings.json',) if mode == 'settings' else _BK_DATA) + (('cloud.json',) if SETTINGS.get('bk_cloud') else ()):  # ключі онлайн-сховища — лише якщо користувач сам увімкнув
     p = os.path.join(BASE_DIR, fn)
     if os.path.isfile(p):
       files.append((fn, p))
@@ -11699,6 +11710,8 @@ def _bk_run_import(rel, cleanup=False):
     pend = man.get('downloaded') or [] if man.get('mode') == 'links' else []
     BK['pending'] = pend
     queued = 0
+    if os.path.exists(os.path.join(BASE_DIR, 'cloud.json')):
+      _cloud_reload()
     BK.update(state='done', msg='Готово', result={'added': added, 'queued': queued, 'mode': man.get('mode'), 'pending': sum(len(g.get('eps') or []) for g in pend), 'sett': isinstance(sett_new, dict)})
   except Cancelled:
     BK.update(state='idle', msg='Скасовано')
@@ -12342,6 +12355,10 @@ def _sync_state():
       st.setdefault('sync_' + g, True)
     for k, v in (('sync', bool(st.get('enabled'))), ('sync_settings', False), ('seq', 0), ('clock', 0), ('gone', {}), ('regs', {}), ('last', {}), ('peers', {}), ('kind', 'phone'), ('name_user', False)):
       st.setdefault(k, v)
+    if not st.get('trust_v'):  # одноразово: уже підключені пристрої лишаються довіреними (поведінка не змінюється), нові — потребують дозволу
+      st['trust_v'] = 1
+      for _p in (st.get('peers') or {}).values():
+        _p.setdefault('auto', True)
     SYNC['st'] = st
     return st
 
@@ -13189,7 +13206,7 @@ class _SyncHandler(BaseHTTPRequestHandler):
         secret = secrets.token_hex(32)
         with SYNC_LOCK:
           st['peers'][pd['id']] = {'name': pd['name'], 'kind': pd.get('kind', 'phone'), 'secret': secret, 'addr': pd['ip'], 'port': pd['port'], 'in_seq': 0,
-                                   'out_seq': 0, 'epoch': '', 'last': 0, 't0': time.time()}
+                                   'out_seq': 0, 'epoch': '', 'last': 0, 't0': time.time(), 'auto': False}  # новий пристрій спершу без автосинхронізації — її дозволяє власник тут
           _sync_save()
         SYNC['pending'] = None
         (st.get('gone') or {}).pop(pd['id'], None)
@@ -13210,6 +13227,8 @@ class _SyncHandler(BaseHTTPRequestHandler):
       if path == '/sync/exchange':
         if not st.get('sync'):
           return self._send({'error': 'Синхронізація вимкнена', 'off': True}, 403)
+        if not peer.get('auto'):
+          return self._send({'error': 'Автосинхронізацію для цього пристрою не дозволено', 'untrusted': True}, 403)
         _sync_scan()
         with SYNC_LOCK:
           _sync_apply(st, body.get('regs') or {})
@@ -13245,6 +13264,8 @@ def _sync_command(body, pid=None):
     except Exception as ex:
       return {'ok': False, 'error': str(ex)[:200]}
   if body.get('type') == 'cover':
+    if pid and not (_sync_state()['peers'].get(pid) or {}).get('auto'):
+      return {'ok': False, 'error': 'Не дозволено'}
     try:
       fp = _cover_path(str(body.get('kid') or ''), False, body.get('pk'))
       with open(fp, 'rb') as f:
@@ -13259,13 +13280,20 @@ def _sync_command(body, pid=None):
       return res
     except Exception:
       return {'ok': False, 'error': 'Немає обкладинки'}
+  if body.get('type') == 'data_offer':
+    rg = body.get('regs')
+    if isinstance(rg, dict):
+      SYNC['offer'] = {'hid': uuid.uuid4().hex[:10], 'from': str(body.get('from') or '')[:30], 'n': len(rg), 'scope': body.get('scope') if body.get('scope') in ('library', 'settings', 'all') else 'library',
+                       'regs': {str(k): v for k, v in rg.items() if isinstance(v, dict) and 'ts' in v and 'dev' in v and 'v' in v}, 'data': True, 't': time.time()}
+    return {'ok': True}
   if body.get('type') == 'settings_offer':
     vals = body.get('settings')
     if isinstance(vals, dict):
       SYNC['offer'] = {'hid': uuid.uuid4().hex[:10], 'from': str(body.get('from') or '')[:30], 'n': len(vals), 'scope': body.get('scope') if body.get('scope') in SYNC_SCOPES else 'all', 'settings': {k: v for k, v in vals.items() if k in SYNC_SETTINGS_KEYS}, 'ts': time.time()}
     return {'ok': True}
   if body.get('type') == 'ping':
-    return {'ok': True, 'sync': bool(_sync_state().get('sync')), 'pids': list(_sync_state()['peers']), 'rcin': bool(SETTINGS.get('rc') and SETTINGS.get('rc_in')), 'dbg': dbg_remote_on()}
+    return {'ok': True, 'sync': bool(_sync_state().get('sync')), 'pids': list(_sync_state()['peers']), 'rcin': bool(SETTINGS.get('rc') and SETTINGS.get('rc_in')), 'dbg': dbg_remote_on(),
+            'trust': [i for i, p_ in _sync_state()['peers'].items() if p_.get('auto')]}
   if body.get('type') == 'unpair' and pid:
     _sync_drop_peer(pid)
     return {'ok': True}
@@ -13279,7 +13307,8 @@ def _sync_command(body, pid=None):
       if old is None or (old.get('via') and pid <= old['via']):
         st['peers'][nid] = {**(old or {}), 'name': str(body.get('name') or '')[:40], 'kind': str(body.get('kind') or 'phone')[:10], 'secret': str(body['secret']),
                             'addr': str(body.get('addr') or ''), 'port': int(body.get('port') or SYNC_PORT), 'via': pid, 'in_seq': 0, 'out_seq': 0, 'epoch': '', 'last': 0,
-                            't0': (old or {}).get('t0') or time.time()}
+                            't0': (old or {}).get('t0') or time.time(),
+                            'auto': bool((old or {}).get('auto')) or bool(body.get('trusted') and (st['peers'].get(pid) or {}).get('auto'))}
         SYNC['gen'] += 1
         _sync_save()
     SYNC['wake'].set()
@@ -13463,8 +13492,10 @@ def _sync_mesh(xid, xpids):
     x = st['peers'].get(xid)
     if not x:
       return
+    if not (x.get('auto') and y.get('auto')):  # знайомимо лише довірені пристрої — чужий не отримає доступу до решти
+      continue
     sec = secrets.token_hex(32)
-    mk = lambda p, i: {'type': 'introduce', 'id': i, 'name': p.get('name'), 'kind': p.get('kind'), 'addr': p.get('addr'), 'port': p.get('port', SYNC_PORT), 'secret': sec}
+    mk = lambda p, i: {'type': 'introduce', 'id': i, 'name': p.get('name'), 'kind': p.get('kind'), 'addr': p.get('addr'), 'port': p.get('port', SYNC_PORT), 'secret': sec, 'trusted': True}
     _peer_cmd(xid, mk(y, yid), 4)
     _peer_cmd(yid, mk(x, xid), 4)
 
@@ -13492,12 +13523,12 @@ def _sync_loop():
     for pid in list(st['peers']):
       try:
         r = _peer_cmd(pid, {'type': 'ping'}, 4)
-        SYNC['status'][pid] = {'ok': True, 't': time.time(), 'sync': bool(r.get('sync')), 'rcin': bool(r.get('rcin', True)), 'dbg': bool(r.get('dbg'))}
+        SYNC['status'][pid] = {'ok': True, 't': time.time(), 'sync': bool(r.get('sync')), 'rcin': bool(r.get('rcin', True)), 'dbg': bool(r.get('dbg')), 'tm': st['id'] in (r.get('trust') or [])}
         try:
           _sync_mesh(pid, r.get('pids'))
         except Exception:
           pass
-        if st.get('sync') and r.get('sync'):
+        if st.get('sync') and r.get('sync') and (st['peers'].get(pid) or {}).get('auto') and st['id'] in (r.get('trust') or []):
           SYNC['xbusy'] = True
           try:
             _sync_exchange(pid)
@@ -13522,6 +13553,605 @@ def _sync_loop():
         if time.time() - SYNC['last_rescan'] > 120:  # адреса могла змінитись — шукаємо пристрій за id
           SYNC['last_rescan'] = time.time()
           threading.Thread(target=_sync_scan_net, daemon=True).start()
+
+
+# ═════════ Онлайн-сховище (WebDAV / S3-сумісне, напр. Cloudflare R2 / Google Диск) ═════════
+# Хмара — це «ще один пристрій»: у сховищі лежить ОДИН зашифрований файл зі злитими регістрами синхронізації (той самий формат, що йде між пристроями).
+# Шифрування на пристрої (пароль знає лише користувач): PBKDF2 → SHAKE-256 (потік) + HMAC-SHA256 (цілісність). Автор програми не має до даних жодного доступу.
+CLOUD_FILE = 'anisyns-state-v1.bin'
+CLOUD_LOCK = threading.RLock()
+CLOUD_RUN = threading.Lock()
+CLOUD = {'cfg': None, 'wake': threading.Event(), 'started': False, 'ok': None, 'err': '', 't': 0.0, 'busy': False, 'force': False, 'fails': 0, 'next': 0.0,
+         'cache': (None, None), 'gd': None, 'seq': -1, 'seq_t': 0.0, 'keys': {}, 'msg': ''}
+CLOUD_DEF = {'provider': '', 'auto': True, 'pass': '', 'salt': '', 'scope_settings': True, 'scope_sites': False, 'scope_notifs': False,
+             'webdav': {'url': '', 'user': '', 'password': ''},
+             's3': {'endpoint': '', 'bucket': '', 'key': '', 'secret': '', 'region': 'auto', 'prefix': 'anisyns'},
+             'gdrive': {'client_id': '', 'client_secret': '', 'refresh_token': '', 'access': '', 'exp': 0},
+             'etag': '', 'pushed_seq': -1, 'last_ok': 0}
+
+
+class CloudError(Exception):
+  pass
+
+
+class CloudConflict(Exception):
+  pass
+
+
+def _cloud_path():
+  return os.path.join(BASE_DIR, 'cloud.json')
+
+
+def _cloud_cfg():
+  with CLOUD_LOCK:
+    if CLOUD['cfg'] is None:
+      c = _copy.deepcopy(CLOUD_DEF)
+      try:
+        with open(_cloud_path(), encoding='utf8') as f:
+          d = json.load(f)
+        for k, v in d.items():
+          if isinstance(c.get(k), dict) and isinstance(v, dict):
+            c[k].update(v)
+          else:
+            c[k] = v
+      except Exception:
+        pass
+      CLOUD['cfg'] = c
+    return CLOUD['cfg']
+
+
+def _cloud_save():
+  with CLOUD_LOCK:
+    c = _cloud_cfg()
+    try:
+      os.makedirs(BASE_DIR, exist_ok=True)
+      tmp = _cloud_path() + '.tmp'
+      with open(tmp, 'w', encoding='utf8') as f:
+        json.dump(c, f, ensure_ascii=False)
+      try:
+        os.chmod(tmp, 0o600)
+      except OSError:
+        pass
+      os.replace(tmp, _cloud_path())
+    except OSError:
+      pass
+
+
+def _cloud_reload():
+  with CLOUD_LOCK:
+    CLOUD['cfg'] = None
+    CLOUD['cache'] = (None, None)
+  CLOUD['wake'].set()
+
+
+# ── шифрування ──
+def _cl_keys(pw, salt):
+  ck = (pw, salt)
+  k = CLOUD['keys'].get(ck)
+  if not k:
+    k = hashlib.pbkdf2_hmac('sha256', pw.encode('utf8'), salt, 150000, 64)
+    CLOUD['keys'] = {ck: k}
+  return k[:32], k[32:]
+
+
+def _cl_xor(data, ke, nonce):
+  if not data:
+    return b''
+  ks = hashlib.shake_256(ke + nonce).digest(len(data))
+  return (int.from_bytes(data, 'big') ^ int.from_bytes(ks, 'big')).to_bytes(len(data), 'big')
+
+
+def _cl_encode(pw, salt, obj):
+  ke, km = _cl_keys(pw, salt)
+  nonce = os.urandom(16)
+  ct = _cl_xor(zlib.compress(json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode('utf8'), 6), ke, nonce)
+  mac = hmac.new(km, salt + nonce + ct, hashlib.sha256).digest()
+  return b'ANS1' + salt + nonce + mac + ct
+
+
+def _cl_decode(pw, blob):
+  if len(blob) < 68 or blob[:4] != b'ANS1':
+    raise CloudError('У сховищі лежить не файл AniSyns (чи пошкоджений)')
+  salt, nonce, mac, ct = blob[4:20], blob[20:36], blob[36:68], blob[68:]
+  ke, km = _cl_keys(pw, salt)
+  if not hmac.compare_digest(mac, hmac.new(km, salt + nonce + ct, hashlib.sha256).digest()):
+    raise CloudError('Невірний пароль шифрування (або файл пошкоджено)')
+  return json.loads(zlib.decompress(_cl_xor(ct, ke, nonce)).decode('utf8')), salt
+
+
+def _cl_etag_of(h, data):
+  e = (h.get('ETag') or h.get('etag') or '').strip()
+  if e.startswith('W/'):
+    e = e[2:]
+  return e or 'sha:' + hashlib.sha1(data).hexdigest()
+
+
+def _cl_http(method, url, **kw):
+  kw.setdefault('timeout', (8, 45))
+  try:
+    return requests.request(method, url, **kw)
+  except requests.exceptions.SSLError:
+    raise CloudError('Помилка захищеного зʼєднання (сертифікат сервера)')
+  except requests.exceptions.RequestException as ex:
+    raise CloudError('Немає зʼєднання зі сховищем: ' + str(ex)[:90])
+
+
+# ── WebDAV ──
+class _CWebDAV:
+  def __init__(s, c):
+    w = c['webdav']
+    if not w.get('url'):
+      raise CloudError('Вкажіть адресу WebDAV')
+    s.base = w['url'].strip().rstrip('/') + '/anisyns/'
+    s.auth = (w.get('user') or '', w.get('password') or '')
+    s.url = s.base + CLOUD_FILE
+    s.mk = False
+
+  def _chk(s, r):
+    if r.status_code in (401, 403):
+      raise CloudError('Сховище відхилило логін або пароль (WebDAV %s)' % r.status_code)
+    if r.status_code >= 500:
+      raise CloudError('Помилка сервера сховища (%s)' % r.status_code)
+
+  def _mkcol(s):
+    if not s.mk:
+      r = _cl_http('MKCOL', s.base, auth=s.auth)
+      s._chk(r)
+      s.mk = True
+
+  def get(s, known=None):
+    h = {'If-None-Match': known} if known and not known.startswith('sha:') else {}
+    r = _cl_http('GET', s.url, auth=s.auth, headers=h)
+    s._chk(r)
+    if r.status_code == 304:
+      return 'same'
+    if r.status_code == 404:
+      return None
+    if r.status_code != 200:
+      raise CloudError('WebDAV: несподівана відповідь %s' % r.status_code)
+    et = _cl_etag_of(r.headers, r.content)
+    return ('same' if known and et == known else (r.content, et))
+
+  def put(s, data, etag):
+    s._mkcol()
+    h = {'Content-Type': 'application/octet-stream'}
+    if etag and not etag.startswith('sha:'):
+      h['If-Match'] = etag
+    elif not etag:
+      h['If-None-Match'] = '*'
+    r = _cl_http('PUT', s.url, auth=s.auth, headers=h, data=data)
+    s._chk(r)
+    if r.status_code == 412:
+      raise CloudConflict()
+    if r.status_code not in (200, 201, 204):
+      raise CloudError('WebDAV: не вдалося записати (%s)' % r.status_code)
+    return _cl_etag_of(r.headers, data)
+
+
+# ── S3-сумісне (Cloudflare R2, Backblaze B2, MinIO …), підпис AWS SigV4 ──
+class _CS3:
+  def __init__(s, c):
+    x = c['s3']
+    for k, t in (('endpoint', 'адресу (endpoint)'), ('bucket', 'назву бакета'), ('key', 'Access Key ID'), ('secret', 'Secret Access Key')):
+      if not (x.get(k) or '').strip():
+        raise CloudError('Вкажіть ' + t)
+    ep = x['endpoint'].strip().rstrip('/')
+    if not ep.startswith('http'):
+      ep = 'https://' + ep
+    s.ep, s.host = ep, urlparse(ep).netloc
+    s.bucket, s.ak, s.sk = x['bucket'].strip(), x['key'].strip(), x['secret'].strip()
+    s.region = (x.get('region') or 'auto').strip() or 'auto'
+    pre = (x.get('prefix') or 'anisyns').strip().strip('/')
+    s.path = '/' + s.bucket + '/' + (pre + '/' if pre else '') + CLOUD_FILE
+    s.nocond = False
+
+  def _req(s, method, data=b'', extra=None):
+    now = getattr(s, '_now', None) or datetime.datetime.utcnow()
+    amz, ds = now.strftime('%Y%m%dT%H%M%SZ'), now.strftime('%Y%m%d')
+    ph = hashlib.sha256(data).hexdigest()
+    hd = {'host': s.host, 'x-amz-content-sha256': ph, 'x-amz-date': amz}
+    for k, v in (extra or {}).items():
+      hd[k.lower()] = v
+    names = sorted(hd)
+    cpath = quote(s.path, safe='/~')
+    canon = '\n'.join([method, cpath, '', ''.join(f'{n}:{str(hd[n]).strip()}\n' for n in names), ';'.join(names), ph])
+    scope = f'{ds}/{s.region}/s3/aws4_request'
+    sts = '\n'.join(['AWS4-HMAC-SHA256', amz, scope, hashlib.sha256(canon.encode()).hexdigest()])
+    kk = ('AWS4' + s.sk).encode()
+    for p in (ds, s.region, 's3', 'aws4_request'):
+      kk = hmac.new(kk, p.encode(), hashlib.sha256).digest()
+    sig = hmac.new(kk, sts.encode(), hashlib.sha256).hexdigest()
+    hd['authorization'] = f'AWS4-HMAC-SHA256 Credential={s.ak}/{scope}, SignedHeaders={";".join(names)}, Signature={sig}'
+    hd.pop('host')
+    return _cl_http(method, s.ep + cpath, headers=hd, data=data)
+
+  def _chk(s, r):
+    if r.status_code in (401, 403):
+      raise CloudError('Сховище відхилило ключі доступу або бакет (%s)' % r.status_code)
+    if r.status_code >= 500:
+      raise CloudError('Помилка сервера сховища (%s)' % r.status_code)
+
+  def get(s, known=None):
+    r = s._req('GET', b'', {'If-None-Match': known} if known and not known.startswith('sha:') else None)
+    s._chk(r)
+    if r.status_code == 304:
+      return 'same'
+    if r.status_code == 404:
+      if b'NoSuchBucket' in r.content:
+        raise CloudError('Бакет не знайдено — перевірте його назву')
+      return None
+    if r.status_code != 200:
+      raise CloudError('S3: несподівана відповідь %s' % r.status_code)
+    et = _cl_etag_of(r.headers, r.content)
+    return ('same' if known and et == known else (r.content, et))
+
+  def put(s, data, etag):
+    ex = {}
+    if not s.nocond:
+      if etag and not etag.startswith('sha:'):
+        ex['If-Match'] = etag
+      elif not etag:
+        ex['If-None-Match'] = '*'
+    r = s._req('PUT', data, ex)
+    s._chk(r)
+    if r.status_code == 412:
+      raise CloudConflict()
+    if r.status_code in (400, 501) and ex and (b'NotImplemented' in r.content or b'onditional' in r.content):
+      s.nocond = True  # сховище не вміє умовний запис — пишемо без нього (злиття на пристроях усе одно збереже зміни)
+      return s.put(data, etag)
+    if r.status_code not in (200, 201, 204):
+      raise CloudError('S3: не вдалося записати (%s)' % r.status_code)
+    return _cl_etag_of(r.headers, data)
+
+
+# ── Google Диск (службова папка застосунку appDataFolder; OAuth «пристрій з обмеженим вводом», ключі створює сам користувач) ──
+class _CGDrive:
+  API = 'https://www.googleapis.com/drive/v3/files'
+
+  def __init__(s, c):
+    s.c = c
+    g = c['gdrive']
+    if not g.get('refresh_token'):
+      raise CloudError('Google Диск не підключено — пройдіть вхід у налаштуваннях')
+    s.fid = None
+
+  def _tok(s):
+    g = s.c['gdrive']
+    if g.get('access') and g.get('exp', 0) > time.time() + 60:
+      return g['access']
+    r = _cl_http('POST', 'https://oauth2.googleapis.com/token', data={'client_id': g['client_id'], 'client_secret': g['client_secret'],
+                                                                    'refresh_token': g['refresh_token'], 'grant_type': 'refresh_token'})
+    j = {}
+    try:
+      j = r.json()
+    except Exception:
+      pass
+    if r.status_code != 200 or not j.get('access_token'):
+      if j.get('error') == 'invalid_grant':
+        g['refresh_token'] = ''
+        _cloud_save()
+        raise CloudError('Доступ до Google Диска закінчився (токен відкликано чи минув строк). Підключіть Диск знову. Якщо це повторюється щотижня — переведіть застосунок у Google Cloud зі статусу «Testing» у «In production».')
+      raise CloudError('Google: не вдалося оновити доступ (%s)' % (j.get('error_description') or j.get('error') or r.status_code))
+    g['access'], g['exp'] = j['access_token'], time.time() + int(j.get('expires_in', 3000))
+    _cloud_save()
+    return g['access']
+
+  def _h(s):
+    return {'Authorization': 'Bearer ' + s._tok()}
+
+  def _find(s):
+    r = _cl_http('GET', s.API, headers=s._h(), params={'spaces': 'appDataFolder', 'q': f"name='{CLOUD_FILE}' and trashed=false", 'fields': 'files(id,md5Checksum,version)', 'pageSize': 1})
+    if r.status_code in (401, 403):
+      raise CloudError('Google відхилив запит (%s): %s' % (r.status_code, r.text[:120]))
+    if r.status_code != 200:
+      raise CloudError('Google Диск: помилка %s' % r.status_code)
+    fl = r.json().get('files') or []
+    if not fl:
+      s.fid = None
+      return None
+    s.fid = fl[0]['id']
+    return fl[0].get('md5Checksum') or ('v' + str(fl[0].get('version')))
+
+  def get(s, known=None):
+    et = s._find()
+    if et is None:
+      return None
+    if known and et == known:
+      return 'same'
+    r = _cl_http('GET', f'{s.API}/{s.fid}', headers=s._h(), params={'alt': 'media'})
+    if r.status_code != 200:
+      raise CloudError('Google Диск: не вдалося прочитати файл (%s)' % r.status_code)
+    return (r.content, et)
+
+  def put(s, data, etag):
+    cur = s._find()
+    if (cur or '') != (etag or ''):
+      raise CloudConflict()
+    if s.fid:
+      r = _cl_http('PATCH', f'https://www.googleapis.com/upload/drive/v3/files/{s.fid}', headers={**s._h(), 'Content-Type': 'application/octet-stream'}, params={'uploadType': 'media'}, data=data)
+    else:
+      bd = 'ansy' + uuid.uuid4().hex
+      meta = json.dumps({'name': CLOUD_FILE, 'parents': ['appDataFolder']})
+      body = (f'--{bd}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{bd}\r\nContent-Type: application/octet-stream\r\n\r\n').encode() + data + f'\r\n--{bd}--'.encode()
+      r = _cl_http('POST', 'https://www.googleapis.com/upload/drive/v3/files', headers={**s._h(), 'Content-Type': f'multipart/related; boundary={bd}'}, params={'uploadType': 'multipart'}, data=body)
+    if r.status_code not in (200, 201):
+      raise CloudError('Google Диск: не вдалося записати (%s)' % r.status_code)
+    return s._find()
+
+
+def _cloud_backend(c):
+  p = c.get('provider')
+  if p == 'webdav':
+    return _CWebDAV(c)
+  if p == 's3':
+    return _CS3(c)
+  if p == 'gdrive':
+    return _CGDrive(c)
+  raise CloudError('Сховище не вибрано')
+
+
+def _cloud_scope_ok(c, key):
+  p = key.split('/', 1)[0]
+  if p in ('cx', 'co', 'sep'):
+    return bool(c.get('scope_sites'))
+  if p == 'nt':
+    return bool(c.get('scope_notifs'))
+  if p == 's':
+    return bool(c.get('scope_settings'))
+  return p in ('i', 'k', 'w', 'p', 'f', 'go')
+
+
+def _cloud_sync():
+  """Один цикл: забрати зі сховища → злити в себе → дописати свої зміни → завантажити. Безпечно викликати з будь-якого потоку (одночасно виконується один)."""
+  if not CLOUD_RUN.acquire(blocking=False):
+    return False
+  CLOUD['busy'] = True
+  try:
+    c = _cloud_cfg()
+    be = _cloud_backend(c)
+    pw = c.get('pass') or ''
+    if not pw:
+      raise CloudError('Задайте пароль шифрування')
+    st = _sync_state()
+    try:
+      _sync_scan()
+    except Exception:
+      pass
+    pulled = pushed = 0
+    for _attempt in range(4):
+      cached = CLOUD['cache']
+      known = c.get('etag') if cached[0] and cached[0] == c.get('etag') else None
+      got = be.get(known)
+      if got is None:
+        remote, etag = {}, ''
+      elif got == 'same':
+        remote, etag = cached[1], c.get('etag')
+      else:
+        blob, etag = got
+        obj, salt = _cl_decode(pw, blob)
+        remote = obj.get('regs') or {}
+        if not c.get('salt'):
+          c['salt'] = base64.b64encode(salt).decode()
+        mine = {k: r for k, r in remote.items() if _cloud_scope_ok(c, k)}
+        with SYNC_LOCK:
+          if _sync_apply(st, mine):
+            pulled += 1
+      with SYNC_LOCK:
+        local = {k: {'v': r['v'], 'ts': r['ts'], 'dev': r['dev']} for k, r in st['regs'].items() if _cloud_scope_ok(c, k)}
+        seq = st['seq']
+      merged, changed = dict(remote), False
+      for k, r in local.items():
+        cur = merged.get(k)
+        if not cur or (int(r['ts']), str(r['dev'])) > (int(cur['ts']), str(cur['dev'])):
+          merged[k] = r
+          changed = True
+      if changed or got is None:
+        salt = base64.b64decode(c['salt']) if c.get('salt') else os.urandom(16)
+        if not c.get('salt'):
+          c['salt'] = base64.b64encode(salt).decode()
+        try:
+          etag = be.put(_cl_encode(pw, salt, {'v': 1, 'regs': merged, 'upd': int(time.time())}), etag or None)
+        except CloudConflict:
+          CLOUD['cache'] = (None, None)
+          continue
+        pushed = 1
+      CLOUD['cache'] = (etag, merged)
+      c['etag'], c['pushed_seq'], c['last_ok'] = etag, seq, int(time.time())
+      _cloud_save()
+      break
+    else:
+      raise CloudError('Сховище постійно змінюється іншим пристроєм — спробуйте ще раз')
+    CLOUD.update(ok=True, err='', t=time.time(), fails=0, msg='отримано змін: %d, відправлено: %d' % (pulled, pushed))
+    return True
+  except CloudError as ex:
+    CLOUD.update(ok=False, err=str(ex), t=time.time(), fails=CLOUD['fails'] + 1)
+  except Exception as ex:
+    CLOUD.update(ok=False, err='Помилка: ' + str(ex)[:120], t=time.time(), fails=CLOUD['fails'] + 1)
+  finally:
+    CLOUD['busy'] = False
+    CLOUD_RUN.release()
+  return False
+
+
+def _cloud_loop():
+  while True:
+    CLOUD['wake'].wait(15)
+    CLOUD['wake'].clear()
+    try:
+      c = _cloud_cfg()
+      if not c.get('provider'):
+        continue
+      now = time.time()
+      st = _sync_state()
+      if CLOUD['force']:
+        CLOUD['force'] = False
+        _cloud_sync()
+        continue
+      if not c.get('auto'):
+        continue
+      if now < CLOUD['next']:
+        continue
+      try:
+        _sync_scan()
+      except Exception:
+        pass
+      seq = st['seq']
+      if seq != CLOUD['seq']:
+        CLOUD['seq'], CLOUD['seq_t'] = seq, now
+      dirty = seq != c.get('pushed_seq')
+      due = now - max(CLOUD['t'], c.get('last_ok') or 0) >= 120  # раз на 2 хв перевіряємо, чи не змінив щось інший пристрій
+      if (dirty and now - CLOUD['seq_t'] >= 8) or due:
+        _cloud_sync()
+        if CLOUD['ok'] is False:
+          CLOUD['next'] = time.time() + min(900, 30 * 2 ** min(CLOUD['fails'], 5))
+    except Exception:
+      pass
+
+
+def _cloud_boot():
+  if CLOUD['started']:
+    return
+  CLOUD['started'] = True
+  threading.Thread(target=_cloud_loop, daemon=True).start()
+
+
+def _cloud_scrub(c):
+  g = c['gdrive']
+  return {'provider': c.get('provider') or '', 'auto': bool(c.get('auto')), 'has_pass': bool(c.get('pass')), 'scope_settings': bool(c.get('scope_settings')),
+          'scope_sites': bool(c.get('scope_sites')), 'scope_notifs': bool(c.get('scope_notifs')),
+          'webdav': {'url': c['webdav'].get('url', ''), 'user': c['webdav'].get('user', ''), 'has_pw': bool(c['webdav'].get('password'))},
+          's3': {'endpoint': c['s3'].get('endpoint', ''), 'bucket': c['s3'].get('bucket', ''), 'key': c['s3'].get('key', ''), 'region': c['s3'].get('region', 'auto'),
+                 'prefix': c['s3'].get('prefix', 'anisyns'), 'has_secret': bool(c['s3'].get('secret'))},
+          'gdrive': {'client_id': g.get('client_id', ''), 'has_secret': bool(g.get('client_secret')), 'linked': bool(g.get('refresh_token'))}}
+
+
+def api_cloud_state():
+  c = _cloud_cfg()
+  gd = CLOUD.get('gd')
+  return {**_cloud_scrub(c), 'busy': CLOUD['busy'], 'ok': CLOUD['ok'], 'err': CLOUD['err'], 'msg': CLOUD['msg'], 't': CLOUD['t'], 'last_ok': c.get('last_ok') or 0,
+          'bk_cloud': bool(SETTINGS.get('bk_cloud')),
+          'gd': {'code': gd['code'], 'url': gd['url'], 'exp': gd['exp']} if gd and gd['exp'] > time.time() else None}
+
+
+def api_cloud_cfg(d):
+  c = _cloud_cfg()
+  with CLOUD_LOCK:
+    if d.get('provider') in ('', 'webdav', 's3', 'gdrive'):
+      if d['provider'] != c.get('provider'):
+        c['etag'], c['pushed_seq'] = '', -1
+        CLOUD['cache'] = (None, None)
+      c['provider'] = d['provider']
+    for k in ('auto', 'scope_settings', 'scope_sites', 'scope_notifs'):
+      if k in d:
+        c[k] = bool(d[k])
+    if d.get('pass'):
+      if str(d['pass']) != c.get('pass'):
+        c['salt'] = ''
+        CLOUD['cache'] = (None, None)
+      c['pass'] = str(d['pass'])
+    for sec, keys in (('webdav', ('url', 'user', 'password')), ('s3', ('endpoint', 'bucket', 'key', 'secret', 'region', 'prefix')), ('gdrive', ('client_id', 'client_secret'))):
+      src = d.get(sec)
+      if isinstance(src, dict):
+        for k in keys:
+          if k in src and (src[k] or k not in ('password', 'secret', 'client_secret')):
+            v = str(src[k]).strip()
+            if c[sec].get(k) != v and sec == 'gdrive':
+              c['gdrive']['refresh_token'] = ''
+            c[sec][k] = v
+    _cloud_save()
+  CLOUD['next'] = 0
+  CLOUD['wake'].set()
+  return api_cloud_state()
+
+
+def api_cloud_now():
+  c = _cloud_cfg()
+  if not c.get('provider'):
+    raise ValueError('Спершу виберіть і налаштуйте сховище')
+  CLOUD['force'], CLOUD['next'] = True, 0
+  CLOUD['wake'].set()
+  return api_cloud_state()
+
+
+def api_cloud_test():
+  """Перевірка зʼєднання та пароля без запису: читає файл у сховищі (якщо є — розшифровує)."""
+  c = _cloud_cfg()
+  try:
+    be = _cloud_backend(c)
+    if not c.get('pass'):
+      raise CloudError('Задайте пароль шифрування')
+    got = be.get(None)
+    if got is None:
+      return {'ok': True, 'msg': 'Зʼєднання працює. Файлу ще нема — його створить перша синхронізація.'}
+    obj, _s = _cl_decode(c['pass'], got[0])
+    return {'ok': True, 'msg': 'Зʼєднання працює, пароль підходить (записів у сховищі: %d).' % len(obj.get('regs') or {})}
+  except CloudError as ex:
+    return {'ok': False, 'msg': str(ex)}
+
+
+def api_cloud_off(wipe=False):
+  c = _cloud_cfg()
+  with CLOUD_LOCK:
+    if wipe:
+      c.clear()
+      c.update(_copy.deepcopy(CLOUD_DEF))
+    else:
+      c['provider'] = ''
+      c['etag'], c['pushed_seq'] = '', -1
+    CLOUD['cache'] = (None, None)
+    CLOUD.update(ok=None, err='', msg='')
+    _cloud_save()
+  return api_cloud_state()
+
+
+def api_cloud_gd_start():
+  c = _cloud_cfg()
+  g = c['gdrive']
+  if not g.get('client_id') or not g.get('client_secret'):
+    raise ValueError('Спершу вкажіть Client ID і Client secret')
+  r = _cl_http('POST', 'https://oauth2.googleapis.com/device/code', data={'client_id': g['client_id'], 'scope': 'https://www.googleapis.com/auth/drive.appdata'})
+  j = {}
+  try:
+    j = r.json()
+  except Exception:
+    pass
+  if r.status_code != 200 or not j.get('device_code'):
+    raise ValueError('Google відхилив запит: %s. Перевірте Client ID і що тип клієнта — «TVs and Limited Input devices».' % (j.get('error_description') or j.get('error') or r.status_code))
+  CLOUD['gd'] = {'dev': j['device_code'], 'code': j['user_code'], 'url': j.get('verification_url') or 'https://www.google.com/device', 'exp': time.time() + int(j.get('expires_in', 600)),
+                 'iv': int(j.get('interval', 5))}
+  return api_cloud_state()
+
+
+def api_cloud_gd_poll():
+  gd = CLOUD.get('gd')
+  c = _cloud_cfg()
+  g = c['gdrive']
+  if g.get('refresh_token') and not gd:
+    return {'ok': True, 'done': True}
+  if not gd or gd['exp'] < time.time():
+    CLOUD['gd'] = None
+    return {'ok': False, 'done': True, 'error': 'Код застарів — почніть підключення ще раз'}
+  r = _cl_http('POST', 'https://oauth2.googleapis.com/token', data={'client_id': g['client_id'], 'client_secret': g['client_secret'], 'device_code': gd['dev'],
+                                                                    'grant_type': 'urn:ietf:params:oauth:grant-type:device_code'})
+  j = {}
+  try:
+    j = r.json()
+  except Exception:
+    pass
+  if j.get('refresh_token'):
+    with CLOUD_LOCK:
+      g.update(refresh_token=j['refresh_token'], access=j.get('access_token', ''), exp=time.time() + int(j.get('expires_in', 3000)))
+      c['provider'], c['etag'], c['pushed_seq'] = 'gdrive', '', -1
+      CLOUD['cache'], CLOUD['gd'] = (None, None), None
+      _cloud_save()
+    CLOUD['wake'].set()
+    return {'ok': True, 'done': True}
+  er = j.get('error') or ''
+  if er in ('authorization_pending', 'slow_down'):
+    return {'ok': True, 'done': False}
+  CLOUD['gd'] = None
+  return {'ok': False, 'done': True, 'error': j.get('error_description') or er or 'Помилка входу'}
+
 
 
 def _sync_run():
@@ -13577,6 +14207,10 @@ def _sync_stop():
 def _sync_boot():
   _sync_state()
   _sync_run()
+  try:
+    _cloud_boot()
+  except Exception:
+    pass
 
 
 def api_sync_state():
@@ -13593,7 +14227,7 @@ def api_sync_state():
     s = SYNC['status'].get(pid) or {}
     peers.append({'id': pid, 'name': p.get('alias') or p.get('name') or pid[:6], 'rname': p.get('name') or '', 'alias': p.get('alias') or '',
                   'kind': p.get('kind') or 'phone', 'xfer': p.get('xfer') or 'std', 'addr': p.get('addr'), 'last': p.get('last') or 0,
-                  'online': bool(s.get('ok') and now - s.get('t', 0) < 45), 'err': '' if s.get('ok') or not s else s.get('err', ''), 'sync': bool(s.get('sync')), 'rcin': bool(s.get('rcin', True)), 'dbgin': bool(s.get('dbg'))})
+                  'auto': bool(p.get('auto')), 'tm': bool(s.get('tm')), 'online': bool(s.get('ok') and now - s.get('t', 0) < 45), 'err': '' if s.get('ok') or not s else s.get('err', ''), 'sync': bool(s.get('sync')), 'rcin': bool(s.get('rcin', True)), 'dbgin': bool(s.get('dbg'))})
   found = [f for f in SYNC['found'].values() if now - f['ts'] < 12 and f['id'] not in st['peers']] if _pairing() else []
   pd = SYNC['pending']
   if pd and time.time() > pd['exp']:
@@ -13604,7 +14238,7 @@ def api_sync_state():
   ho = SYNC.get('handoff')
   if ho and time.time() - ho['ts'] > 600:
     SYNC['handoff'] = ho = None
-  return {'offer': ({k: v for k, v in SYNC['offer'].items() if k != 'settings'} if SYNC.get('offer') else None), 'handoff': ho, 'kind': st['kind'], 'sync': bool(st['sync']), 'enabled': bool(st['sync']), 'pairing': _pairing(), 'handoff_on': bool(SETTINGS.get('handoff')), 'rc_on': bool(SETTINGS.get('rc')), 'dbg_on': bool(SETTINGS.get('dbg')), 'dbg_remote': bool(SETTINGS.get('dbg') and SETTINGS.get('dbg_remote')), 'rc_in': bool(SETTINGS.get('rc_in')), 'rc_out': bool(SETTINGS.get('rc_out')), 'rc_in_on': bool(SETTINGS.get('rc') and SETTINGS.get('rc_in')), 'rc_out_on': bool(SETTINGS.get('rc') and SETTINGS.get('rc_out')), 'name': st['name'], 'id': st['id'], **{'sync_' + g_: bool(st.get('sync_' + g_, True)) for g_ in SYNC_GNAMES}, 'sync_settings': any(st.get('sync_' + g_, True) for g_ in SYNC_GNAMES), 'sep': _sep_map(st), 'sepable': [k for k in SYNC_SETTINGS_KEYS if k not in SYNC_ALWAYS], 'peers': peers,
+  return {'offer': ({k: v for k, v in SYNC['offer'].items() if k not in ('settings', 'regs')} if SYNC.get('offer') else None), 'handoff': ho, 'kind': st['kind'], 'sync': bool(st['sync']), 'enabled': bool(st['sync']), 'pairing': _pairing(), 'handoff_on': bool(SETTINGS.get('handoff')), 'rc_on': bool(SETTINGS.get('rc')), 'dbg_on': bool(SETTINGS.get('dbg')), 'dbg_remote': bool(SETTINGS.get('dbg') and SETTINGS.get('dbg_remote')), 'rc_in': bool(SETTINGS.get('rc_in')), 'rc_out': bool(SETTINGS.get('rc_out')), 'rc_in_on': bool(SETTINGS.get('rc') and SETTINGS.get('rc_in')), 'rc_out_on': bool(SETTINGS.get('rc') and SETTINGS.get('rc_out')), 'name': st['name'], 'id': st['id'], **{'sync_' + g_: bool(st.get('sync_' + g_, True)) for g_ in SYNC_GNAMES}, 'sync_settings': any(st.get('sync_' + g_, True) for g_ in SYNC_GNAMES), 'sep': _sep_map(st), 'sepable': [k for k in SYNC_SETTINGS_KEYS if k not in SYNC_ALWAYS], 'peers': peers,
           'found': found, 'incoming': {'name': pd['name'], 'code': pd['code']} if pd else None,
           'outgoing': {'name': po['name'], 'id': po['id']} if po else None, 'gen': SYNC['gen'], 'ip': _local_ip(), 'port': SYNC_PORT,
           'err': SYNC['srv_err'], 'scanning': now - SYNC['scanning'] < 8}
@@ -13705,7 +14339,7 @@ def api_sync_code(code):
   with SYNC_LOCK:
     (st.get('gone') or {}).pop(po['id'], None)
     st['peers'][po['id']] = {'name': r.get('name') or po['name'], 'kind': r.get('kind') or po.get('kind', 'phone'), 'secret': r['secret'], 'addr': po['addr'],
-                             'port': int(r.get('port') or po['port']), 'in_seq': 0, 'out_seq': 0, 'epoch': '', 'last': 0, 't0': time.time()}
+                             'port': int(r.get('port') or po['port']), 'in_seq': 0, 'out_seq': 0, 'epoch': '', 'last': 0, 't0': time.time(), 'auto': True}
     _sync_save()
   SYNC['pair_out'] = None
   SYNC['wake'].set()
@@ -13805,12 +14439,47 @@ def api_sync_push_settings(pid, scope='all'):
   return {'ok': True}
 
 
+def api_sync_trust(pid, on):
+  """Дозволити/заборонити автосинхронізацію з пристроєм. Дозвіл на одному «головному» пристрої далі розходиться групою (знайомство довірених)."""
+  st = _sync_state()
+  with SYNC_LOCK:
+    p = st['peers'].get(pid)
+    if not p:
+      raise ValueError('Пристрій не знайдено')
+    p['auto'] = bool(on)
+    _sync_save()
+  SYNC['wake'].set()
+  return api_sync_state()
+
+
+_DATA_SCOPES = {'library': ('i', 'k', 'w', 'p', 'f', 'go'), 'settings': ('s',)}
+
+
+def api_sync_push_data(pid, scope='library'):
+  """Разово запропонувати іншому пристрою свої дані (бібліотеку/налаштування). Той показує запит і застосовує, лише якщо користувач підтвердить."""
+  st = _sync_state()
+  if scope not in _DATA_SCOPES and scope != 'all':
+    scope = 'library'
+  pre = tuple(x for v in _DATA_SCOPES.values() for x in v) if scope == 'all' else _DATA_SCOPES[scope]
+  _sync_scan()
+  with SYNC_LOCK:
+    regs = {k: {'v': r['v'], 'ts': r['ts'], 'dev': r['dev']} for k, r in st['regs'].items() if k.split('/', 1)[0] in pre}
+  _peer_cmd(pid, {'type': 'data_offer', 'regs': regs, 'scope': scope, 'from': st['name']}, 60)
+  return {'ok': True, 'n': len(regs)}
+
+
 def api_sync_offer_answer(hid, ok):
   off = SYNC.get('offer')
   if not off or off.get('hid') != hid:
     return api_sync_state()
   SYNC['offer'] = None
-  if ok:
+  if ok and off.get('regs'):
+    st = _sync_state()
+    pre = tuple(x for v in _DATA_SCOPES.values() for x in v)
+    with SYNC_LOCK:
+      _sync_apply(st, {k: r for k, r in off['regs'].items() if k.split('/', 1)[0] in pre})
+      _sync_save()
+  elif ok:
     api_settings({k: v for k, v in off['settings'].items() if k in SYNC_SETTINGS_KEYS})
   return api_sync_state()
 
@@ -15242,6 +15911,16 @@ body.pl{overflow:hidden!important}
 #splash>*:not(.ld){translate:0 -52px}
 .dvcard{display:flex;align-items:center;gap:12px;background:var(--s1);border-radius:16px;padding:12px 14px;margin:0 0 8px;position:relative}
 .dvcard .tx{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.dvcard .tx b{font-size:15.5px}.dvcard .d{font-size:12.5px;color:var(--mu)}
+.dvcard.warn{border:1px solid #e0a63a;background:rgba(224,166,58,.12)}
+.dvcard.warn .btn.sm{flex:none;margin-left:8px}
+.clform{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+.clform .in{width:100%}
+.clmsg{font-size:13px;margin:6px 2px;min-height:0}.clmsg.ok{color:#58c27d}.clmsg.er{color:var(--err)}
+.clstat{font-size:12px;margin:2px}
+.clgd{display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px;border-radius:12px;background:rgba(255,255,255,.06)}
+.clgd code{font-size:26px;letter-spacing:3px;font-weight:700}
+.clhelp{font-size:12.5px;color:var(--mu);background:rgba(255,255,255,.04);border-radius:10px;padding:8px 10px}
+.clhelp summary{cursor:pointer;color:var(--tx)}.clhelp ol{margin:8px 0 2px 18px;padding:0;display:flex;flex-direction:column;gap:6px}.clhelp code{word-break:break-all;font-size:11.5px}
 .dvcard.dev{cursor:pointer;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}.dvcard.dev:active{background:var(--s2)}
 .dvcard.dvsw{cursor:pointer}.dvcard.err{color:#ff6b6b}.dvcard.inc{background:#7c6cff22;align-items:flex-start}
 .dvcard .in{max-width:150px;text-align:right}
@@ -19553,6 +20232,7 @@ function renderSheet() {
      ${castTargets().length ? `<button data-act="rscast">${ico('xfer')} Відкрити на іншому пристрої</button>` : ''}</div>
      <p class="hint" style="margin:8px 4px 0;font-size:12px">Затисніть «Бібліотеку» чи «Переглянуте», щоб додати до наявної групи.</p>`;
   else if (s.kind === 'dmenu') inner = dmenuHTML(s);
+  else if (s.kind === 'cloud') inner = cloudHTML();
   else if (s.kind === 'cast') inner = `<h3>Перекинути на…</h3><div class="cm">${((S.sync && S.sync.peers) || []).map(p => `<button data-act="castgo" data-id="${esc(p.id)}" ${p.online ? '' : 'disabled'}>${dico(p.kind)} ${esc(p.name)} <span class="d" style="margin-left:auto">${p.online ? 'онлайн' : 'офлайн'}</span></button>`).join('')}</div>`;
   else if (s.kind === 'gpick') inner = gpickHTML();
   else if (s.kind === 'cedit') inner = ceditHTML(s);
@@ -19876,7 +20556,8 @@ function bkInner(st) {
     h += `<div class="bkc"><b>Відновлення завершено</b><span class="bkd">${r.mode === 'settings' ? 'Налаштування застосовано.' : `Додано аніме: ${r.added}.${r.mode === 'all' ? ' Відео відновлено.' : ''}${r.sett ? ' Налаштування застосовано.' : ''}`}${r.pending ? ` Можна підкачати серій: ${r.pending}.` : ''}${r.queued ? ` Поставлено в чергу: ${r.queued}.` : ''}</span>
       ${r.pending ? `<button class="btn pri" data-act="bkdl">Підкачати ${r.pending} сер.</button>` : ''}</div>`;
   }
-  h += `<div class="bkc"><b>Що зберегти</b><div class="bkopts">${BK_MODES.map(([m, t, d]) => `<button class="bko${S_bkMode === m ? ' on' : ''}" data-act="bkmode" data-m="${m}"><i></i><span><b>${t}</b><em>${d}</em></span></button>`).join('')}</div>
+  h += `<div class="bkc"><label class="dvck"><input type="checkbox" id="bkcloud" ${S.set && S.set.bk_cloud ? 'checked' : ''}><span><b>Додавати доступи до онлайн-сховища</b><em>${S.set && S.set.bk_cloud ? '⚠ Файл збереження міститиме ключі й пароль від вашого сховища — не передавайте його нікому й не публікуйте.' : 'Вимкнено: ключі, паролі й токени сховища в файл збереження не потрапляють (після відновлення на новому пристрої їх треба ввести знову).'}</em></span></label></div>
+  <div class="bkc"><b>Що зберегти</b><div class="bkopts">${BK_MODES.map(([m, t, d]) => `<button class="bko${S_bkMode === m ? ' on' : ''}" data-act="bkmode" data-m="${m}"><i></i><span><b>${t}</b><em>${d}</em></span></button>`).join('')}</div>
     <button class="btn pri" data-act="bkexport">${ico('share')} Зберегти</button></div>`;
   h += `<div class="bkc"><b>Відновити</b><span class="bkd">Оберіть файл збереження — програма сама визначить, що в ньому: відео, список для підкачки чи лише налаштування.</span>
     <label class="btn" style="position:relative;overflow:hidden;display:flex;justify-content:center">Обрати файл…<input type="file" id="bkfile" accept=".zip,application/zip,application/x-zip-compressed" style="position:absolute;inset:0;opacity:0;width:100%;height:100%;font-size:100px"></label></div>`;
@@ -20332,6 +21013,33 @@ const A = {
   async dpush(el) {
     const p = peerOf(el.dataset.id); closeSheet();
     try { await api('/api/sync_push_settings', {peer: el.dataset.id, scope: el.dataset.sc || 'all'}); toast('Запропоновано «' + (p ? p.name : '') + '» — чекаємо підтвердження', false, 'check'); } catch (e) { toast(e.message, true); }
+  },
+  // ───────── Онлайн-сховище ─────────
+  async clopen() { await clFetch(); S.clp = (S.cl && S.cl.provider) || S.clp || 'webdav'; S.clDraft = null; openSheet('cloud', {}); },
+  clprov(el) { clKeep(); S.clp = el.dataset.p; renderSheet(); },
+  async clsave() {
+    const b = clGather();
+    if (!b.pass && !(S.cl && S.cl.has_pass)) { toast('Задайте пароль шифрування', true); return; }
+    try { S.cl = await api('/api/cloud_cfg', b); await api('/api/cloud_now', {}); S.clDraft = null; toast('Збережено, синхронізую…', false, 'check'); clTick(); renderSheet(); paintSync(); } catch (e) { toast(e.message, true); }
+  },
+  async cltest() {
+    const b = clGather();
+    try { S.cl = await api('/api/cloud_cfg', b); const r = await api('/api/cloud_test', {}); const m = $('#clmsg'); if (m) { m.textContent = r.msg; m.className = 'clmsg ' + (r.ok ? 'ok' : 'er'); } } catch (e) { toast(e.message, true); }
+  },
+  async clnow() { try { S.cl = await api('/api/cloud_now', {}); toast('Синхронізую…', false, 'check'); clTick(); paintSync(); } catch (e) { toast(e.message, true); } },
+  async cloff() {
+    const yes = await askConfirm('Відʼєднати сховище?', 'Ключі й пароль на цьому пристрої буде видалено. Дані у самому сховищі та в програмі лишаться.', 'Відʼєднати', true); if (!yes) return;
+    try { S.cl = await api('/api/cloud_off', {wipe: true}); S.clDraft = null; closeSheet(); paintSync(); toast('Сховище відʼєднано', false, 'check'); } catch (e) { toast(e.message, true); }
+  },
+  async clgd() {
+    const b = clGather();
+    try { await api('/api/cloud_cfg', b); S.cl = await api('/api/cloud_gd_start', {}); renderSheet(); clGdPoll(); } catch (e) { toast(e.message, true); }
+  },
+  async dtrust(el) { try { S.sync = await api('/api/sync_trust', {id: el.dataset.id, on: el.dataset.on === '1'}); const b = $('#dvbox'); if (b) b.dataset.h = ''; paintSync(); toast(el.dataset.on === '1' ? 'Автосинхронізацію дозволено' : 'Автосинхронізацію вимкнено', false, 'check'); } catch (e) { toast(e.message, true); } },
+  dpd(el) { S.sheet.pd = !S.sheet.pd; renderSheet(); },
+  async dpushd(el) {
+    const p = peerOf(el.dataset.id); closeSheet();
+    try { await api('/api/sync_push_data', {peer: el.dataset.id, scope: el.dataset.sc}); toast('Запропоновано «' + (p ? p.name : '') + '» — чекаємо підтвердження', false, 'check'); } catch (e) { toast(e.message, true); }
   },
   async dvrename() {
     const y = S.sync; if (!y) return;
@@ -21551,6 +22259,11 @@ document.addEventListener('change', ev => {
   if (ev.target.id === 'hosw') {
     const v = ev.target.checked;
     api('/api/settings', {handoff: v}).then(() => { if (S.set) S.set.handoff = v; if (S.sync) S.sync.handoff_on = v; S.dvOpen = S.dvOpen || {}; S.dvOpen.ho = !!v; const b = $('#dvbox'); if (b) b.dataset.h = ''; paintSync(); }).catch(e => toast(e.message, true));
+    return;
+  }
+  if (ev.target.id === 'bkcloud') {
+    const v = ev.target.checked;
+    api('/api/settings', {bk_cloud: v}).then(() => { if (S.set) S.set.bk_cloud = v; bkTick(false); }).catch(e => toast(e.message, true));
     return;
   }
   if (ev.target.id === 'sysw') {
@@ -22936,10 +23649,14 @@ function devBody() {
   let h = `<div class="dvme" data-act="dvrename"><div class="dvic me">${dico(y.kind)}</div><div class="tx"><span class="d">Цей пристрій</span><b>${esc(y.name)}</b></div><span class="dvedit">${ico('edit')}</span></div>`;
   h += '<div class="dvsec">Мої пристрої</div>';
   if (nP) h += y.peers.map(p => `<div class="dvcard dev" data-act="dmenu" data-lp="dmenu" data-id="${esc(p.id)}"><div class="dvic ${p.online ? 'on' : ''}">${dico(p.kind)}<i class="dot"></i></div>
-      <div class="tx"><b>${esc(p.name)}</b><span class="d ${p.online ? 'ok' : ''}">${p.online ? 'У мережі' : 'Не в мережі'}${p.online && y.sync && p.sync && p.last ? ' · синхр. ' + syAgo(p.last) : ''}</span></div><span class="dvdots">⋯</span></div>`).join('')
+      <div class="tx"><b>${esc(p.name)}</b><span class="d ${p.online ? 'ok' : ''}">${p.online ? 'У мережі' : 'Не в мережі'}${!p.auto ? ' · автосинхр. вимкнена' : (!p.tm && p.online ? ' · чекає дозволу на тому пристрої' : '')}${p.online && y.sync && p.sync && p.auto && p.tm && p.last ? ' · синхр. ' + syAgo(p.last) : ''}</span></div><span class="dvdots">⋯</span></div>`).join('')
     + '<p class="dvhint">Торкніться пристрою або затисніть його — перейменувати чи відʼєднати.</p>';
   else h += `<div class="dvempty"><div class="dvrad"><i></i><i></i><i></i><span>${ico('devices')}</span></div><b>Поки немає пристроїв</b><span>Підключіть iPhone, iPad чи комп’ютер, щоб передавати між ними сеанс і синхронізувати бібліотеку.</span></div>`;
   h += `<button class="btn pri dvadd" data-act="pairopen">${ico('plus')} Додати пристрій</button>`;
+  const wait = y.peers.filter(p => !p.auto);
+  if (wait.length) h += wait.map(p => `<div class="dvcard warn"><div class="dvic">${dico(p.kind)}</div><div class="tx"><b>«${esc(p.name)}» підключено</b><span class="d">Автосинхронізація вимкнена: нічого не передається, доки ви не дозволите. Можна передати вибране вручну (⋯).</span></div>
+      <button class="btn sm pri" data-act="dtrust" data-id="${esc(p.id)}" data-on="1">Дозволити</button></div>`).join('');
+  h += cloudCardHTML();
   if (nP) {
     h += '<div class="dvsec">Можливості</div>';
     let hb = '';
@@ -22984,12 +23701,109 @@ function devBody() {
 function devicesHTML() {
   return pageHead('Пристрої') + `<div id="dvbox" class="dvwrap" data-h="${esc(devBody())}">${devBody()}</div>`;
 }
+// ───────── Онлайн-сховище: інтерфейс ─────────
+async function clFetch() { try { S.cl = await api('/api/cloud'); } catch (e) {} return S.cl; }
+let CL_T = null;
+function clTick() {  // поки йде синхронізація — частіше опитуємо стан
+  clearTimeout(CL_T);
+  CL_T = setTimeout(async () => { await clFetch(); const b = $('#dvbox'); if (b) { b.dataset.h = ''; paintSync(); } clStatPaint(); if (S.cl && S.cl.busy) clTick(); }, 1500);
+}
+function clStatPaint() { const e = $('#clstat'); if (e) e.innerHTML = clStatHTML(); }
+function clAgo(t) { if (!t) return ''; const d = Math.max(0, Math.round(Date.now() / 1000 - t)); return d < 60 ? 'щойно' : d < 3600 ? Math.round(d / 60) + ' хв тому' : d < 86400 ? Math.round(d / 3600) + ' год тому' : Math.round(d / 86400) + ' дн тому'; }
+const CL_NAMES = {webdav: 'WebDAV', s3: 'Cloudflare R2 / S3', gdrive: 'Google Диск'};
+function clStatHTML() {
+  const c = S.cl; if (!c || !c.provider) return '<span class="d">Не підключено</span>';
+  if (c.busy) return '<span class="d">Синхронізація…</span>';
+  if (c.ok === false && c.err) return `<span class="d" style="color:var(--err)">${esc(c.err)}</span>`;
+  return `<span class="d ok">${c.last_ok ? 'Синхр. ' + clAgo(c.last_ok) : 'Очікує першої синхронізації'}${c.auto ? '' : ' · вручну'}</span>`;
+}
+function cloudCardHTML() {
+  const c = S.cl;
+  const on = c && c.provider;
+  return `<div class="dvsec">Онлайн-сховище</div><div class="dvcard" data-act="clopen" style="cursor:pointer"><div class="dvic ${on ? 'on' : ''}">${ico('refresh')}</div>
+    <div class="tx"><b>${on ? esc(CL_NAMES[c.provider] || 'Сховище') : 'Підключити сховище'}</b><span id="clcard">${clStatHTML()}</span></div><span class="dvdots">⋯</span></div>
+    ${on ? `<button class="btn" data-act="clnow" style="margin-top:8px;width:100%">${ico('refresh')} Синхронізувати зараз</button>` : '<p class="dvhint">Бібліотека (без відео) зберігається у вашому сховищі в зашифрованому вигляді. Підходить WebDAV, Cloudflare R2 (S3) або Google Диск. Це ваше сховище — автор програми не має до нього доступу.</p>'}`;
+}
+function clKeep() { S.clDraft = clGather(true); }
+function clGather(keep) {
+  const g = id => { const e = document.getElementById(id); return e ? (e.type === 'checkbox' ? e.checked : e.value.trim()) : undefined; };
+  const o = {provider: S.clp || 'webdav'};
+  const set = (obj, k, id) => { const v = g(id); if (v !== undefined) obj[k] = v; };
+  const w = {}; set(w, 'url', 'cl_wurl'); set(w, 'user', 'cl_wuser'); set(w, 'password', 'cl_wpw'); if (Object.keys(w).length) o.webdav = w;
+  const s3 = {}; set(s3, 'endpoint', 'cl_sep'); set(s3, 'bucket', 'cl_sbk'); set(s3, 'key', 'cl_sk'); set(s3, 'secret', 'cl_ss'); set(s3, 'region', 'cl_sreg'); set(s3, 'prefix', 'cl_spre'); if (Object.keys(s3).length) o.s3 = s3;
+  const gd = {}; set(gd, 'client_id', 'cl_gid'); set(gd, 'client_secret', 'cl_gsec'); if (Object.keys(gd).length) o.gdrive = gd;
+  set(o, 'pass', 'cl_pass'); set(o, 'auto', 'cl_auto'); set(o, 'scope_settings', 'cl_sset'); set(o, 'scope_sites', 'cl_ssit'); set(o, 'scope_notifs', 'cl_snot');
+  if (keep) return o;
+  const d = S.clDraft || {}; for (const k of Object.keys(d)) if (o[k] === undefined) o[k] = d[k];
+  return o;
+}
+let CL_GD = null;
+function clGdPoll() {
+  clearTimeout(CL_GD);
+  CL_GD = setTimeout(async () => {
+    if (!S.sheet || S.sheet.kind !== 'cloud') return;
+    try {
+      const r = await api('/api/cloud_gd_poll', {});
+      if (r.done) { await clFetch(); if (r.ok) { toast('Google Диск підключено', false, 'check'); S.clp = 'gdrive'; } else if (r.error) toast(r.error, true); renderSheet(); paintSync(); return; }
+    } catch (e) { toast(e.message, true); return; }
+    clGdPoll();
+  }, 5000);
+}
+const CL_HELP = {
+  webdav: `<details class="clhelp"><summary>Як отримати WebDAV</summary><ol><li>Nextcloud/ownCloud: адреса — <code>https://ваш-сервер/remote.php/dav/files/ІМ'Я/</code>. У налаштуваннях безпеки створіть «пароль застосунку» і вставте його замість звичайного.</li>
+    <li>Яндекс Диск: адреса <code>https://webdav.yandex.com</code>, пароль — «пароль застосунку» з id.yandex.ru (потрібен доступ «WebDAV»).</li>
+    <li>Інші (pCloud, Koofr, Synology…): адресу WebDAV і логін дивіться в налаштуваннях сервісу.</li><li>У сховищі програма створить лише папку <code>anisyns</code>.</li></ol></details>`,
+  s3: `<details class="clhelp"><summary>Як налаштувати Cloudflare R2</summary><ol><li>dash.cloudflare.com → R2 → створіть бакет (наприклад <code>anisyns</code>).</li>
+    <li>R2 → «Manage API tokens» → створіть токен з правом <b>Object Read &amp; Write</b> лише на цей бакет.</li>
+    <li>Скопіюйте <b>Access Key ID</b>, <b>Secret Access Key</b> і адресу S3 (<code>https://&lt;id-акаунту&gt;.r2.cloudflarestorage.com</code>).</li><li>Регіон лишіть <code>auto</code>. Для Backblaze B2/MinIO — їхня адреса й регіон.</li></ol></details>`,
+  gdrive: `<details class="clhelp"><summary>Як підключити Google Диск (один раз)</summary><ol><li>console.cloud.google.com → створіть проєкт → «APIs &amp; Services» → ввімкніть <b>Google Drive API</b>.</li>
+    <li>«OAuth consent screen»: тип External, заповніть назву й свою пошту. У «Scopes» додайте <code>drive.appdata</code>. Потім натисніть <b>Publish app → In production</b> (без перевірки Google) — інакше вхід діятиме лише 7 днів.</li>
+    <li>«Credentials» → Create credentials → OAuth client ID → тип <b>TVs and Limited Input devices</b>. Скопіюйте Client ID і Client secret сюди.</li>
+    <li>Натисніть «Увійти через Google»: з'явиться код — введіть його на google.com/device. Google покаже «непідтверджений застосунок» — це нормально (це ваш власний проєкт): «Додатково → Перейти».</li>
+    <li>Програма бачить лише власну службову папку на Диску, решту ваших файлів — ні.</li></ol></details>`
+};
+function cloudHTML() {
+  const c = S.cl || {}, d = S.clDraft || {}, p = S.clp || 'webdav';
+  const v = (sec, k, fb) => esc(((d[sec] || {})[k]) ?? (c[sec] || {})[k] ?? fb ?? '');
+  const sec = (sc, k) => (d[sc] !== undefined ? d[sc] : c[sc]) ? 'checked' : '';
+  const fields = p === 'webdav' ? `<input class="in" id="cl_wurl" placeholder="Адреса WebDAV (https://…)" autocomplete="off" autocapitalize="off" value="${v('webdav', 'url')}">
+      <input class="in" id="cl_wuser" placeholder="Логін" autocomplete="off" autocapitalize="off" value="${v('webdav', 'user')}">
+      <input class="in" id="cl_wpw" type="password" placeholder="${(c.webdav || {}).has_pw ? 'Пароль (лишити без змін)' : 'Пароль застосунку'}" autocomplete="new-password">`
+    : p === 's3' ? `<input class="in" id="cl_sep" placeholder="Адреса S3 (https://…r2.cloudflarestorage.com)" autocomplete="off" autocapitalize="off" value="${v('s3', 'endpoint')}">
+      <input class="in" id="cl_sbk" placeholder="Назва бакета" autocomplete="off" autocapitalize="off" value="${v('s3', 'bucket')}">
+      <input class="in" id="cl_sk" placeholder="Access Key ID" autocomplete="off" autocapitalize="off" value="${v('s3', 'key')}">
+      <input class="in" id="cl_ss" type="password" placeholder="${(c.s3 || {}).has_secret ? 'Secret Access Key (лишити без змін)' : 'Secret Access Key'}" autocomplete="new-password">
+      <div class="row2"><input class="in" id="cl_sreg" placeholder="Регіон" value="${v('s3', 'region', 'auto')}" style="flex:1"><input class="in" id="cl_spre" placeholder="Папка" value="${v('s3', 'prefix', 'anisyns')}" style="flex:1"></div>`
+    : `<input class="in" id="cl_gid" placeholder="Client ID" autocomplete="off" autocapitalize="off" value="${v('gdrive', 'client_id')}">
+      <input class="in" id="cl_gsec" type="password" placeholder="${(c.gdrive || {}).has_secret ? 'Client secret (лишити без змін)' : 'Client secret'}" autocomplete="new-password">
+      ${(c.gdrive || {}).linked ? `<div class="clmsg ok">✓ Google Диск підключено</div>` : ''}
+      ${c.gd ? `<div class="clgd"><span>Введіть код на <b>${esc(c.gd.url.replace('https://', ''))}</b></span><code>${esc(c.gd.code)}</code><span class="d">Чекаю підтвердження…</span></div>` : ''}
+      <button class="btn ${(c.gdrive || {}).linked ? '' : 'pri'}" data-act="clgd" style="width:100%">${(c.gdrive || {}).linked ? 'Увійти знову' : 'Увійти через Google'}</button>`;
+  return `<h3>Онлайн-сховище</h3>
+    <p class="hint" style="margin:0 0 10px;font-size:12px">Усе шифрується на цьому пристрої вашим паролем і лежить у вашому сховищі. Автор програми не має до цих даних доступу. Зберігається лише бібліотека й обране (без відео).</p>
+    <div class="seg" role="tablist">${[['webdav', 'WebDAV'], ['s3', 'R2 / S3'], ['gdrive', 'Google Диск']].map(([m, t]) => `<button data-act="clprov" data-p="${m}" class="${p === m ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div id="clform" class="clform">${fields}${CL_HELP[p]}
+      <input class="in" id="cl_pass" type="password" placeholder="${c.has_pass ? 'Пароль шифрування (лишити без змін)' : 'Пароль шифрування (однаковий на всіх пристроях)'}" autocomplete="new-password">
+      <p class="hint" style="margin:0 0 8px;font-size:12px">Якщо забудете пароль, дані в сховищі відновити неможливо — але в програмі на пристроях вони лишаться.</p>
+      <label class="dvck"><input type="checkbox" id="cl_auto" ${d.auto !== undefined ? (d.auto ? 'checked' : '') : (c.auto !== false ? 'checked' : '')}><span><b>Автоматично</b><em>Зберігати зміни й перевіряти нові. Вимкнено — лише кнопкою «Синхронізувати зараз».</em></span></label>
+      <label class="dvck"><input type="checkbox" id="cl_sset" ${sec('scope_settings', 'scope_settings')}><span><b>Налаштування</b><em>Вигляд, плеєр, порядок сайтів тощо</em></span></label>
+      <label class="dvck"><input type="checkbox" id="cl_ssit" ${sec('scope_sites', 'scope_sites')}><span><b>Власні сайти й правки коду</b><em>Лише якщо довіряєте всім своїм пристроям — код виконується на них</em></span></label>
+      <label class="dvck"><input type="checkbox" id="cl_snot" ${sec('scope_notifs', 'scope_notifs')}><span><b>Повідомлення</b><em>Список сповіщень програми</em></span></label></div>
+    <div id="clmsg" class="clmsg"></div>
+    <div id="clstat" class="clstat">${clStatHTML()}</div>
+    <div class="row2" style="margin-top:10px"><button class="btn" data-act="cltest" style="flex:1">Перевірити</button><button class="btn pri" data-act="clsave" style="flex:1">Зберегти й синхронізувати</button></div>
+    ${c.provider ? `<button class="btn dng" data-act="cloff" style="width:100%;margin-top:8px">${ico('trash')} Відʼєднати сховище</button>` : ''}
+    <div class="row2"><button class="btn" data-act="dlg-no" style="flex:1;margin-top:8px">Закрити</button></div>`;
+}
 function dmenuHTML(s) {
   const p = peerOf(s.id); if (!p) return '<h3>Пристрій</h3><p class="hint">Пристрій більше не підключено.</p>';
   return `<div class="dmh"><div class="dvic big ${p.online ? 'on' : ''}">${dico(p.kind)}<i class="dot"></i></div>
     <div class="tx"><b>${esc(p.name)}</b><span class="dst ${p.online ? 'on' : ''}">${p.online ? 'У мережі' : 'Не в мережі'}</span>
     <span class="d">${esc(DKIND[p.kind] || '')}${p.sync && p.last ? ' · синхр. ' + syAgo(p.last) : ''}</span></div></div>
-    <div class="cm">${p.online && S.sync && S.sync.sync ? `<button data-act="dsync" data-id="${esc(p.id)}">${ico('refresh')} Синхронізувати зараз</button>` : ''}
+    <div class="cm">${p.online && S.sync && S.sync.sync && p.auto && p.tm ? `<button data-act="dsync" data-id="${esc(p.id)}">${ico('refresh')} Синхронізувати зараз</button>` : ''}
+    <button data-act="dtrust" data-id="${esc(p.id)}" data-on="${p.auto ? 0 : 1}">${ico(p.auto ? 'close' : 'check')} ${p.auto ? 'Вимкнути автосинхронізацію' : 'Дозволити автосинхронізацію'}</button>
+    ${p.online ? `<button data-act="dpd" class="${s.pd ? 'xo' : ''}">${ico('download')} Передати вибране вручну <span class="chv">${ico('chev')}</span></button>
+    <div class="px ${s.pd ? 'o' : ''}">${[['library', 'Бібліотеку'], ['settings', 'Налаштування'], ['all', 'Усе']].map(([m, t]) => `<button data-act="dpushd" data-id="${esc(p.id)}" data-sc="${m}">${t}</button>`).join('')}</div>` : ''}
     ${p.online ? `<button data-act="dpx" class="${s.px ? 'xo' : ''}">${ico('download')} Передати налаштування <span class="chv">${ico('chev')}</span></button>
     <div class="px ${s.px ? 'o' : ''}">${[['all', 'Усе'], ['view', 'Вигляд'], ['player', 'Плеєр'], ['library', 'Бібліотека'], ['auto', 'Автоперевірка'], ['sites', 'Сайти й озвучка'], ['device', 'Системні']].map(([m, t]) => `<button data-act="dpush" data-id="${esc(p.id)}" data-sc="${m}">${t}</button>`).join('')}</div>` : ''}
     <div class="xf"><span class="xl">Перекидання на цей пристрій</span><div class="seg sm">${[['std', 'Звичайне'], ['only', 'Єдиний'], ['never', 'Ніколи']].map(([m, t]) => `<button data-act="dxfer" data-id="${esc(p.id)}" data-x="${m}" class="${(p.xfer || 'std') === m ? 'on' : ''}">${t}</button>`).join('')}</div></div>
@@ -23024,8 +23838,10 @@ function ovSync() {  // після зміни налаштувань ззовн�
 async function askOffer(o) {
   S.lastOffer = o.hid;
   const SCN = {all: 'усі налаштування', view: 'вид бібліотеки', player: 'налаштування плеєра', other: 'інші налаштування'};
-  const yes = await askConfirm('Прийняти налаштування?', `«${o.from}» пропонує передати: ${SCN[o.scope] || SCN.all} (${o.n}). Поточні значення на цьому пристрої буде замінено.`, 'Прийняти', false);
-  try { S.sync = await api('/api/sync_offer', {hid: o.hid, ok: !!yes}); if (yes) { await pullView(); toast('Налаштування прийнято', false, 'check'); render(); } } catch (e) { toast(e.message, true); }
+  const SCD = {library: 'бібліотеку (аніме, перегляд, позиції)', settings: 'налаштування', all: 'бібліотеку й налаштування'};
+  const yes = o.data ? await askConfirm('Прийняти дані?', `«${o.from}» пропонує передати: ${SCD[o.scope] || SCD.library} (записів: ${o.n}). Дані зіллються з вашими: для кожного запису лишається новіша зміна.`, 'Прийняти', false)
+    : await askConfirm('Прийняти налаштування?', `«${o.from}» пропонує передати: ${SCN[o.scope] || SCN.all} (${o.n}). Поточні значення на цьому пристрої буде замінено.`, 'Прийняти', false);
+  try { S.sync = await api('/api/sync_offer', {hid: o.hid, ok: !!yes}); if (yes) { await pullView(); if (o.data) loadLib('vis').catch(() => {}); toast(o.data ? 'Дані прийнято' : 'Налаштування прийнято', false, 'check'); render(); } } catch (e) { toast(e.message, true); }
 }
 function paintPair() {
   if (!PR.open) return;
@@ -23189,6 +24005,8 @@ async function syncFetch() {
 setInterval(() => {
   if (document.hidden) return;
   if (S.sync && ((S.sync.peers && S.sync.peers.length) || /^#\/devices/.test(location.hash))) syncFetch();
+  if (/^#\/devices/.test(location.hash) && !(S.sheet && S.sheet.kind === 'cloud')) clFetch().then(() => { const b = $('#dvbox'); if (b && !(document.activeElement && b.contains(document.activeElement))) paintSync(); });
+  if (S.sheet && S.sheet.kind === 'cloud') clFetch().then(clStatPaint);
 }, 2500);
 const peersWake = () => { api('/api/sync_now', {}).catch(() => {}); [1500, 4500].forEach(t => setTimeout(() => { try { syncFetch(); } catch (e) {} }, t)); };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) peersWake(); });
