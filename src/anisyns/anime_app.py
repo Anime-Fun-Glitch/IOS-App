@@ -11126,7 +11126,7 @@ class Handler(BaseHTTPRequestHandler):
           '/api/cloud_off': lambda: api_cloud_off(bool(b.get('wipe'))),
           '/api/cloud_gd_start': lambda: api_cloud_gd_start(),
           '/api/cloud_gd_poll': lambda: api_cloud_gd_poll(),
-          '/api/sync_trust': lambda: api_sync_trust(b.get('id'), bool(b.get('on'))),
+          '/api/sync_trust': lambda: api_sync_trust(b.get('id'), bool(b.get('on')), bool(b.get('dismiss'))),
           '/api/sync_push_data': lambda: api_sync_push_data(b.get('peer'), b.get('scope') or 'library'),
           '/api/sync_xfer': lambda: api_sync_xfer(b.get('id'), b.get('mode')),
           '/api/sync_push_settings': lambda: api_sync_push_settings(b.get('peer'), b.get('scope') or 'all'),
@@ -13206,7 +13206,7 @@ class _SyncHandler(BaseHTTPRequestHandler):
         secret = secrets.token_hex(32)
         with SYNC_LOCK:
           st['peers'][pd['id']] = {'name': pd['name'], 'kind': pd.get('kind', 'phone'), 'secret': secret, 'addr': pd['ip'], 'port': pd['port'], 'in_seq': 0,
-                                   'out_seq': 0, 'epoch': '', 'last': 0, 't0': time.time(), 'auto': False}  # новий пристрій спершу без автосинхронізації — її дозволяє власник тут
+                                   'out_seq': 0, 'epoch': '', 'last': 0, 't0': time.time(), 'auto': not library}  # якщо на цьому пристрої є база — новий спершу без автосинхронізації, її підтверджує власник тут; порожній — довіряємо одразу
           _sync_save()
         SYNC['pending'] = None
         (st.get('gone') or {}).pop(pd['id'], None)
@@ -14226,7 +14226,7 @@ def api_sync_state():
     s = SYNC['status'].get(pid) or {}
     peers.append({'id': pid, 'name': p.get('alias') or p.get('name') or pid[:6], 'rname': p.get('name') or '', 'alias': p.get('alias') or '',
                   'kind': p.get('kind') or 'phone', 'xfer': p.get('xfer') or 'std', 'addr': p.get('addr'), 'last': p.get('last') or 0,
-                  'auto': bool(p.get('auto')), 'tm': bool(s.get('tm')), 'online': bool(s.get('ok') and now - s.get('t', 0) < 45), 'err': '' if s.get('ok') or not s else s.get('err', ''), 'sync': bool(s.get('sync')), 'rcin': bool(s.get('rcin', True)), 'dbgin': bool(s.get('dbg'))})
+                  'auto': bool(p.get('auto')), 'ask': not p.get('auto') and not p.get('no'), 'tm': bool(s.get('tm')), 'online': bool(s.get('ok') and now - s.get('t', 0) < 45), 'err': '' if s.get('ok') or not s else s.get('err', ''), 'sync': bool(s.get('sync')), 'rcin': bool(s.get('rcin', True)), 'dbgin': bool(s.get('dbg'))})
   found = [f for f in SYNC['found'].values() if now - f['ts'] < 12 and f['id'] not in st['peers']] if _pairing() else []
   pd = SYNC['pending']
   if pd and time.time() > pd['exp']:
@@ -14438,7 +14438,7 @@ def api_sync_push_settings(pid, scope='all'):
   return {'ok': True}
 
 
-def api_sync_trust(pid, on):
+def api_sync_trust(pid, on, dismiss=False):
   """Дозволити/заборонити автосинхронізацію з пристроєм. Дозвіл на одному «головному» пристрої далі розходиться групою (знайомство довірених)."""
   st = _sync_state()
   with SYNC_LOCK:
@@ -14446,6 +14446,7 @@ def api_sync_trust(pid, on):
     if not p:
       raise ValueError('Пристрій не знайдено')
     p['auto'] = bool(on)
+    p['no'] = bool(dismiss and not on)  # «Не додавати»: жовту позначку більше не показуємо (лишається ручна передача)
     _sync_save()
   SYNC['wake'].set()
   return api_sync_state()
@@ -15910,8 +15911,11 @@ body.pl{overflow:hidden!important}
 #splash>*:not(.ld){translate:0 -52px}
 .dvcard{display:flex;align-items:center;gap:12px;background:var(--s1);border-radius:16px;padding:12px 14px;margin:0 0 8px;position:relative}
 .dvcard .tx{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.dvcard .tx b{font-size:15.5px}.dvcard .d{font-size:12.5px;color:var(--mu)}
-.dvcard.warn{border:1px solid #e0a63a;background:rgba(224,166,58,.12)}
-.dvcard.warn .btn.sm{flex:none;margin-left:8px}
+.dvcard.ask{border:1px solid #e0a63a;background:rgba(224,166,58,.12)}
+.dvcard.ask .dvic{color:#e0a63a}.dvcard.ask .dvic .dot{background:#e0a63a}
+.dvcard.ask .askt{display:flex;gap:6px;align-items:flex-start;color:#e8b655;line-height:1.3}.dvcard.ask .askt .i{flex:none;width:15px;height:15px;margin-top:1px}
+.dvask{display:flex;gap:8px;margin-top:8px}.dvask .btn{flex:none;padding:7px 14px}
+.dvcard.ask .dvdots{align-self:flex-start}
 .clhero{display:flex;align-items:center;gap:14px;padding:14px;border-radius:18px;background:linear-gradient(135deg,rgba(124,108,255,.18),rgba(124,108,255,.05));border:1px solid rgba(124,108,255,.25);cursor:pointer;margin-bottom:8px}
 .clhero:not(.on){background:var(--s1);border:1px dashed rgba(255,255,255,.18)}
 .clhero>.i{flex:none;width:18px;height:18px;color:var(--mu)}
@@ -17830,7 +17834,7 @@ async function apiRaw(path, body, signal) {
 const ICONS = {
   server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
   bucket: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
-  gdrive: '<path d="M8 3h8l6 10.5-4 7H6l-4-7z"/><path d="M8 3l6 10.5M16 3 10 13.5M2 13.5h14"/>',
+  gdrive: '<path d="M12.01 1.485c-2.082 0-3.754.02-3.743.047.01.02 1.708 3.001 3.774 6.62l3.76 6.574h3.76c2.081 0 3.753-.02 3.742-.047-.005-.02-1.708-3.001-3.775-6.62l-3.76-6.574zm-4.76 1.73a789.828 789.861 0 0 0-3.63 6.319L0 15.868l1.89 3.298 1.885 3.297 3.62-6.335 3.618-6.33-1.88-3.287C8.1 4.704 7.255 3.22 7.25 3.214zm2.259 12.653-.203.348c-.114.198-.96 1.672-1.88 3.287a423.93 423.948 0 0 1-1.698 2.97c-.01.026 3.24.042 7.222.042h7.244l1.796-3.157c.992-1.734 1.85-3.23 1.906-3.323l.104-.167h-7.249z" stroke="none"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>',
   shield: '<path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
   sliders: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
@@ -17900,10 +17904,10 @@ const ICONS = {
   expand: '<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/>',
   spinner: '<path d="M12 3a9 9 0 1 0 9 9"/>'
 };
-const FILLED = {play: 1, prev: 1, next: 1, spark: 1};
+const FILLED = {play: 1, prev: 1, next: 1, spark: 1, gdrive: 1};
 function seekStep() { const v = Number(S.set && S.set.seek_step); return v === 5 || v === 15 || v === 20 || v === 30 ? v : 10; }
 function ico(n, cls) {
-  const st = FILLED[n] ? ' fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"'
+  const st = n === 'gdrive' ? ' fill="currentColor"' : FILLED[n] ? ' fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"'
     : ' fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
   return '<svg class="i' + (n === 'spinner' ? ' spin' : '') + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24"' + st + ' aria-hidden="true">' + ((n === 'back10' || n === 'fwd10') && seekStep() !== 10 ? ICONS[n].replace('>10</text>', '>' + seekStep() + '</text>') : ICONS[n]) + '</svg>';
 }
@@ -21066,7 +21070,7 @@ const A = {
     const b = clGather();
     try { await api('/api/cloud_cfg', b); S.cl = await api('/api/cloud_gd_start', {}); renderSheet(); clGdPoll(); } catch (e) { toast(e.message, true); }
   },
-  async dtrust(el) { try { S.sync = await api('/api/sync_trust', {id: el.dataset.id, on: el.dataset.on === '1'}); const b = $('#dvbox'); if (b) b.dataset.h = ''; paintSync(); toast(el.dataset.on === '1' ? 'Автосинхронізацію дозволено' : 'Автосинхронізацію вимкнено', false, 'check'); } catch (e) { toast(e.message, true); } },
+  async dtrust(el) { try { S.sync = await api('/api/sync_trust', {id: el.dataset.id, on: el.dataset.on === '1', dismiss: el.dataset.dis === '1'}); const b = $('#dvbox'); if (b) b.dataset.h = ''; paintSync(); toast(el.dataset.on === '1' ? 'Пристрій додано до бази' : el.dataset.dis === '1' ? 'Не додано. Передати дані можна вручну (⋯)' : 'Автосинхронізацію вимкнено', false, 'check'); } catch (e) { toast(e.message, true); } },
   dpd(el) { S.sheet.pd = !S.sheet.pd; renderSheet(); },
   async dpushd(el) {
     const p = peerOf(el.dataset.id); closeSheet();
@@ -23680,14 +23684,11 @@ function devBody() {
   const nP = y.peers.length;
   let h = `<div class="dvme" data-act="dvrename"><div class="dvic me">${dico(y.kind)}</div><div class="tx"><span class="d">Цей пристрій</span><b>${esc(y.name)}</b></div><span class="dvedit">${ico('edit')}</span></div>`;
   h += '<div class="dvsec">Мої пристрої</div>';
-  if (nP) h += y.peers.map(p => `<div class="dvcard dev" data-act="dmenu" data-lp="dmenu" data-id="${esc(p.id)}"><div class="dvic ${p.online ? 'on' : ''}">${dico(p.kind)}<i class="dot"></i></div>
-      <div class="tx"><b>${esc(p.name)}</b><span class="d ${p.online ? 'ok' : ''}">${p.online ? 'У мережі' : 'Не в мережі'}${!p.auto ? ' · автосинхр. вимкнена' : (!p.tm && p.online ? ' · чекає дозволу на тому пристрої' : '')}${p.online && y.sync && p.sync && p.auto && p.tm && p.last ? ' · синхр. ' + syAgo(p.last) : ''}</span></div><span class="dvdots">⋯</span></div>`).join('')
+  if (nP) h += y.peers.map(p => `<div class="dvcard dev${p.ask ? ' ask' : ''}" data-act="dmenu" data-lp="dmenu" data-id="${esc(p.id)}"><div class="dvic ${p.online ? 'on' : ''}">${dico(p.kind)}<i class="dot"></i></div>
+      <div class="tx"><b>${esc(p.name)}</b>${p.ask ? `<span class="d askt">${ico('alert')} Новий пристрій. Додати його до вашої бази?</span><div class="dvask"><button class="btn sm pri" data-act="dtrust" data-id="${esc(p.id)}" data-on="1">Додати</button><button class="btn sm" data-act="dtrust" data-id="${esc(p.id)}" data-on="0" data-dis="1">Не додавати</button></div>` : `<span class="d ${p.online ? 'ok' : ''}">${p.online ? 'У мережі' : 'Не в мережі'}${!p.auto ? ' · автосинхр. вимкнена' : (!p.tm && p.online ? ' · чекає дозволу на тому пристрої' : '')}${p.online && y.sync && p.sync && p.auto && p.tm && p.last ? ' · синхр. ' + syAgo(p.last) : ''}</span>`}</div><span class="dvdots">⋯</span></div>`).join('')
     + '<p class="dvhint">Торкніться пристрою або затисніть його — перейменувати чи відʼєднати.</p>';
   else h += `<div class="dvempty"><div class="dvrad"><i></i><i></i><i></i><span>${ico('devices')}</span></div><b>Поки немає пристроїв</b><span>Підключіть iPhone, iPad чи комп’ютер, щоб передавати між ними сеанс і синхронізувати бібліотеку.</span></div>`;
   h += `<button class="btn pri dvadd" data-act="pairopen">${ico('plus')} Додати пристрій</button>`;
-  const wait = y.peers.filter(p => !p.auto);
-  if (wait.length) h += wait.map(p => `<div class="dvcard warn"><div class="dvic">${dico(p.kind)}</div><div class="tx"><b>«${esc(p.name)}» підключено</b><span class="d">Автосинхронізація вимкнена: нічого не передається, доки ви не дозволите. Можна передати вибране вручну (⋯).</span></div>
-      <button class="btn sm pri" data-act="dtrust" data-id="${esc(p.id)}" data-on="1">Дозволити</button></div>`).join('');
   h += cloudCardHTML();
   const clOn = !!(S.cl && S.cl.provider);
   if (nP || clOn) {
