@@ -13206,7 +13206,7 @@ class _SyncHandler(BaseHTTPRequestHandler):
         secret = secrets.token_hex(32)
         with SYNC_LOCK:
           st['peers'][pd['id']] = {'name': pd['name'], 'kind': pd.get('kind', 'phone'), 'secret': secret, 'addr': pd['ip'], 'port': pd['port'], 'in_seq': 0,
-                                   'out_seq': 0, 'epoch': '', 'last': 0, 't0': time.time(), 'auto': not library}  # якщо на цьому пристрої є база — новий спершу без автосинхронізації, її підтверджує власник тут; порожній — довіряємо одразу
+                                   'out_seq': 0, 'epoch': '', 'last': 0, 't0': time.time(), 'auto': False}  # якщо на цьому пристрої є база — новий спершу без автосинхронізації, її підтверджує власник тут; порожній — довіряємо одразу
           _sync_save()
         SYNC['pending'] = None
         (st.get('gone') or {}).pop(pd['id'], None)
@@ -16221,6 +16221,11 @@ label.cep{display:block}
 .dvhint{font-size:12.5px;color:var(--mu);margin:6px 4px 10px}.dvbtns{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
 .dmh{display:flex;gap:13px;align-items:center;padding:4px 4px 12px;margin-bottom:6px;border-bottom:1px solid #ffffff14}
 .dmh .tx{display:flex;flex-direction:column;gap:3px;min-width:0}.dmh b{font-size:17px}.dmh .d{font-size:12px;color:var(--mu)}
+.dbadge{align-self:flex-start;font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:99px;margin:2px 0}
+.dbadge.bin{background:rgba(61,220,151,.16);color:#3ddc97}.dbadge.bask{background:rgba(224,166,58,.18);color:#e8b655}.dbadge.bout{background:#ffffff14;color:var(--mu)}
+.cm .dmadd,.cm .dmrm{align-items:center}.cm .dmadd span,.cm .dmrm span{display:flex;flex-direction:column;gap:2px}.cm .dmadd small,.cm .dmrm small{font-size:11.5px;font-weight:500;color:var(--mu)}
+.cm .dmadd{background:linear-gradient(135deg,rgba(124,108,255,.28),rgba(106,92,255,.16))}.cm .dmadd .i{color:#3ddc97}
+.cm .dmrm .i{color:#ff8a94}
 .dst{font-size:13px;font-weight:600;color:var(--mu)}.dst.on{color:#3ddc97}
 .cm button:disabled{opacity:.4}
 #rcbar{position:fixed;left:10px;right:10px;bottom:calc(76px + var(--bot,0px));z-index:60;background:rgba(22,24,34,.96);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid #ffffff18;border-radius:20px;padding:12px 14px;box-shadow:0 10px 34px #0009;max-width:560px;margin:0 auto}
@@ -17834,6 +17839,8 @@ async function apiRaw(path, body, signal) {
 const ICONS = {
   server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
   bucket: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+  cloudflare: '<path stroke="none" d="M16.509 16.845c.147-.507.09-.971-.155-1.316-.225-.316-.605-.499-1.062-.52l-8.66-.113a.16.16 0 0 1-.133-.07.2.2 0 0 1-.02-.156.24.24 0 0 1 .203-.156l8.736-.113c1.035-.049 2.16-.886 2.554-1.913l.499-1.302a.27.27 0 0 0 .014-.168 5.689 5.689 0 0 0-10.937-.584 2.58 2.58 0 0 0-1.794-.498 2.56 2.56 0 0 0-2.223 3.18A3.634 3.634 0 0 0 0 16.751q.002.264.035.527a.174.174 0 0 0 .17.148h15.98c.091 0 .176-.065.204-.155zm2.757-5.564c-.077 0-.161 0-.239.011-.056 0-.105.042-.127.098l-.337 1.174c-.148.507-.092.971.154 1.317.225.316.605.498 1.062.52l1.844.113c.056 0 .105.026.133.07a.2.2 0 0 1 .021.156.24.24 0 0 1-.204.156l-1.92.112c-1.042.049-2.159.887-2.553 1.914l-.141.358c-.028.072.021.142.099.142h6.597a.174.174 0 0 0 .17-.126c.111-.408.175-.837.175-1.28a4.74 4.74 0 0 0-4.734-4.727"/>',
+  nextcloud: '<path stroke="none" d="M12.018 6.537c-2.5 0-4.6 1.712-5.241 4.015-.56-1.232-1.793-2.105-3.225-2.105A3.57 3.57 0 0 0 0 12a3.57 3.57 0 0 0 3.552 3.553c1.432 0 2.664-.874 3.224-2.106.641 2.304 2.742 4.016 5.242 4.016 2.487 0 4.576-1.693 5.231-3.977.569 1.21 1.783 2.067 3.198 2.067A3.57 3.57 0 0 0 24 12a3.57 3.57 0 0 0-3.553-3.553c-1.416 0-2.63.858-3.199 2.067-.654-2.284-2.743-3.978-5.23-3.977m0 2.085c1.878 0 3.378 1.5 3.378 3.378s-1.5 3.378-3.378 3.378A3.36 3.36 0 0 1 8.641 12c0-1.878 1.5-3.378 3.377-3.378m-8.466 1.91c.822 0 1.467.645 1.467 1.468s-.644 1.467-1.467 1.468A1.45 1.45 0 0 1 2.085 12a1.45 1.45 0 0 1 1.467-1.467zm16.895 0c.823 0 1.468.645 1.468 1.468s-.645 1.468-1.468 1.468A1.45 1.45 0 0 1 18.98 12a1.45 1.45 0 0 1 1.467-1.467z"/>',
   gdrive: '<path d="M12.01 1.485c-2.082 0-3.754.02-3.743.047.01.02 1.708 3.001 3.774 6.62l3.76 6.574h3.76c2.081 0 3.753-.02 3.742-.047-.005-.02-1.708-3.001-3.775-6.62l-3.76-6.574zm-4.76 1.73a789.828 789.861 0 0 0-3.63 6.319L0 15.868l1.89 3.298 1.885 3.297 3.62-6.335 3.618-6.33-1.88-3.287C8.1 4.704 7.255 3.22 7.25 3.214zm2.259 12.653-.203.348c-.114.198-.96 1.672-1.88 3.287a423.93 423.948 0 0 1-1.698 2.97c-.01.026 3.24.042 7.222.042h7.244l1.796-3.157c.992-1.734 1.85-3.23 1.906-3.323l.104-.167h-7.249z" stroke="none"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>',
   shield: '<path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
@@ -17904,10 +17911,11 @@ const ICONS = {
   expand: '<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/>',
   spinner: '<path d="M12 3a9 9 0 1 0 9 9"/>'
 };
-const FILLED = {play: 1, prev: 1, next: 1, spark: 1, gdrive: 1};
+const FILLED = {play: 1, prev: 1, next: 1, spark: 1, gdrive: 1, cloudflare: 1, nextcloud: 1};
+const FILLONLY = {gdrive: 1, cloudflare: 1, nextcloud: 1};
 function seekStep() { const v = Number(S.set && S.set.seek_step); return v === 5 || v === 15 || v === 20 || v === 30 ? v : 10; }
 function ico(n, cls) {
-  const st = n === 'gdrive' ? ' fill="currentColor"' : FILLED[n] ? ' fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"'
+  const st = FILLONLY[n] ? ' fill="currentColor"' : FILLED[n] ? ' fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"'
     : ' fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
   return '<svg class="i' + (n === 'spinner' ? ' spin' : '') + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24"' + st + ' aria-hidden="true">' + ((n === 'back10' || n === 'fwd10') && seekStep() !== 10 ? ICONS[n].replace('>10</text>', '>' + seekStep() + '</text>') : ICONS[n]) + '</svg>';
 }
@@ -21070,7 +21078,7 @@ const A = {
     const b = clGather();
     try { await api('/api/cloud_cfg', b); S.cl = await api('/api/cloud_gd_start', {}); renderSheet(); clGdPoll(); } catch (e) { toast(e.message, true); }
   },
-  async dtrust(el) { try { S.sync = await api('/api/sync_trust', {id: el.dataset.id, on: el.dataset.on === '1', dismiss: el.dataset.dis === '1'}); const b = $('#dvbox'); if (b) b.dataset.h = ''; paintSync(); toast(el.dataset.on === '1' ? 'Пристрій додано до бази' : el.dataset.dis === '1' ? 'Не додано. Передати дані можна вручну (⋯)' : 'Автосинхронізацію вимкнено', false, 'check'); } catch (e) { toast(e.message, true); } },
+  async dtrust(el) { try { S.sync = await api('/api/sync_trust', {id: el.dataset.id, on: el.dataset.on === '1', dismiss: el.dataset.dis === '1'}); const b = $('#dvbox'); if (b) b.dataset.h = ''; paintSync(); toast(el.dataset.on === '1' ? 'Пристрій додано до бази' : 'Пристрій прибрано з бази. Передати дані можна вручну (⋯)', false, 'check'); } catch (e) { toast(e.message, true); } },
   dpd(el) { S.sheet.pd = !S.sheet.pd; renderSheet(); },
   async dpushd(el) {
     const p = peerOf(el.dataset.id); closeSheet();
@@ -23685,7 +23693,7 @@ function devBody() {
   let h = `<div class="dvme" data-act="dvrename"><div class="dvic me">${dico(y.kind)}</div><div class="tx"><span class="d">Цей пристрій</span><b>${esc(y.name)}</b></div><span class="dvedit">${ico('edit')}</span></div>`;
   h += '<div class="dvsec">Мої пристрої</div>';
   if (nP) h += y.peers.map(p => `<div class="dvcard dev${p.ask ? ' ask' : ''}" data-act="dmenu" data-lp="dmenu" data-id="${esc(p.id)}"><div class="dvic ${p.online ? 'on' : ''}">${dico(p.kind)}<i class="dot"></i></div>
-      <div class="tx"><b>${esc(p.name)}</b>${p.ask ? `<span class="d askt">${ico('alert')} Новий пристрій. Додати його до вашої бази?</span><div class="dvask"><button class="btn sm pri" data-act="dtrust" data-id="${esc(p.id)}" data-on="1">Додати</button><button class="btn sm" data-act="dtrust" data-id="${esc(p.id)}" data-on="0" data-dis="1">Не додавати</button></div>` : `<span class="d ${p.online ? 'ok' : ''}">${p.online ? 'У мережі' : 'Не в мережі'}${!p.auto ? ' · автосинхр. вимкнена' : (!p.tm && p.online ? ' · чекає дозволу на тому пристрої' : '')}${p.online && y.sync && p.sync && p.auto && p.tm && p.last ? ' · синхр. ' + syAgo(p.last) : ''}</span>`}</div><span class="dvdots">⋯</span></div>`).join('')
+      <div class="tx"><b>${esc(p.name)}</b>${p.ask ? `<span class="d askt">${ico('alert')} Новий пристрій. Додати його до вашої бази?</span><div class="dvask"><button class="btn sm pri" data-act="dtrust" data-id="${esc(p.id)}" data-on="1">Додати</button><button class="btn sm" data-act="dtrust" data-id="${esc(p.id)}" data-on="0" data-dis="1">Не додавати</button></div>` : `<span class="d ${p.online ? 'ok' : ''}">${p.online ? 'У мережі' : 'Не в мережі'}${!p.auto ? ' · не в базі' : (!p.tm && p.online ? ' · чекає дозволу на тому пристрої' : '')}${p.online && y.sync && p.sync && p.auto && p.tm && p.last ? ' · синхр. ' + syAgo(p.last) : ''}</span>`}</div><span class="dvdots">⋯</span></div>`).join('')
     + '<p class="dvhint">Торкніться пристрою або затисніть його — перейменувати чи відʼєднати.</p>';
   else h += `<div class="dvempty"><div class="dvrad"><i></i><i></i><i></i><span>${ico('devices')}</span></div><b>Поки немає пристроїв</b><span>Підключіть iPhone, iPad чи комп’ютер, щоб передавати між ними сеанс і синхронізувати бібліотеку.</span></div>`;
   h += `<button class="btn pri dvadd" data-act="pairopen">${ico('plus')} Додати пристрій</button>`;
@@ -23753,7 +23761,7 @@ function clStatHTML() {
   if (c.ok === false && c.err) return `<span class="d" style="color:var(--err)">${esc(c.err)}</span>`;
   return `<span class="d ok">${c.last_ok ? 'Синхр. ' + clAgo(c.last_ok) : 'Очікує першої синхронізації'}${c.auto ? '' : ' · вручну'}</span>`;
 }
-const CL_ICO = {webdav: 'server', s3: 'bucket', gdrive: 'gdrive'};
+const CL_ICO = {webdav: 'nextcloud', s3: 'cloudflare', gdrive: 'gdrive'};
 function cloudCardHTML() {
   const c = S.cl, on = c && c.provider;
   const stt = !on ? 'off' : c.busy ? 'busy' : c.ok === false && c.err ? 'er' : 'ok';
@@ -23835,10 +23843,10 @@ function cloudHTML() {
 function dmenuHTML(s) {
   const p = peerOf(s.id); if (!p) return '<h3>Пристрій</h3><p class="hint">Пристрій більше не підключено.</p>';
   return `<div class="dmh"><div class="dvic big ${p.online ? 'on' : ''}">${dico(p.kind)}<i class="dot"></i></div>
-    <div class="tx"><b>${esc(p.name)}</b><span class="dst ${p.online ? 'on' : ''}">${p.online ? 'У мережі' : 'Не в мережі'}</span>
+    <div class="tx"><b>${esc(p.name)}</b><span class="dst ${p.online ? 'on' : ''}">${p.online ? 'У мережі' : 'Не в мережі'}</span><span class="dbadge ${p.auto ? 'bin' : p.ask ? 'bask' : 'bout'}">${p.auto ? 'У вашій базі' : p.ask ? 'Чекає підтвердження' : 'Не в базі'}</span>
     <span class="d">${esc(DKIND[p.kind] || '')}${p.sync && p.last ? ' · синхр. ' + syAgo(p.last) : ''}</span></div></div>
     <div class="cm">${p.online && S.sync && S.sync.sync && p.auto && p.tm ? `<button data-act="dsync" data-id="${esc(p.id)}">${ico('refresh')} Синхронізувати зараз</button>` : ''}
-    <button data-act="dtrust" data-id="${esc(p.id)}" data-on="${p.auto ? 0 : 1}">${ico(p.auto ? 'close' : 'check')} ${p.auto ? 'Вимкнути автосинхронізацію' : 'Дозволити автосинхронізацію'}</button>
+    ${p.auto ? `<button class="dmrm" data-act="dtrust" data-id="${esc(p.id)}" data-on="0" data-dis="1">${ico('close')}<span>Прибрати з бази<small>Автосинхронізація з ним зупиниться</small></span></button>` : `<button class="dmadd" data-act="dtrust" data-id="${esc(p.id)}" data-on="1">${ico('check')}<span>Додати до бази<small>Дозволити автосинхронізацію з цим пристроєм</small></span></button>`}
     ${p.online ? `<button data-act="dpd" class="${s.pd ? 'xo' : ''}">${ico('download')} Передати вибране вручну <span class="chv">${ico('chev')}</span></button>
     <div class="px ${s.pd ? 'o' : ''}">${[['library', 'Бібліотеку'], ['settings', 'Налаштування'], ['all', 'Усе']].map(([m, t]) => `<button data-act="dpushd" data-id="${esc(p.id)}" data-sc="${m}">${t}</button>`).join('')}</div>` : ''}
     ${p.online ? `<button data-act="dpx" class="${s.px ? 'xo' : ''}">${ico('download')} Передати налаштування <span class="chv">${ico('chev')}</span></button>
@@ -24022,6 +24030,7 @@ function paintSync() {
   if (route().name === 'settings') sepPaint();
   paintPair(); castSync();
   const o = S.sync && S.sync.offer; if (o && o.hid !== S.lastOffer) askOffer(o);
+  try { S.askSeen = S.askSeen || {}; ((S.sync && S.sync.peers) || []).forEach(p => { if (p.ask && !S.askSeen[p.id]) { S.askSeen[p.id] = 1; toast('Новий пристрій «' + p.name + '». Додати його до бази? (Пристрої)', false, 'alert'); } }); } catch (e) {}
   const b = $('#dvbox');
   if (S.sheet && S.sheet.kind === 'dmenu') renderSheet();
   if (!b || (document.activeElement && b.contains(document.activeElement) && document.activeElement.tagName === 'INPUT')) return;
