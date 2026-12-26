@@ -13563,7 +13563,7 @@ CLOUD_LOCK = threading.RLock()
 CLOUD_RUN = threading.Lock()
 CLOUD = {'cfg': None, 'wake': threading.Event(), 'started': False, 'ok': None, 'err': '', 't': 0.0, 'busy': False, 'force': False, 'fails': 0, 'next': 0.0,
          'cache': (None, None), 'gd': None, 'seq': -1, 'seq_t': 0.0, 'keys': {}, 'msg': ''}
-CLOUD_DEF = {'provider': '', 'auto': True, 'pass': '', 'salt': '', 'scope_settings': True, 'scope_sites': False, 'scope_notifs': False,
+CLOUD_DEF = {'provider': '', 'auto': True, 'pass': '', 'salt': '',
              'webdav': {'url': '', 'user': '', 'password': ''},
              's3': {'endpoint': '', 'bucket': '', 'key': '', 'secret': '', 'region': 'auto', 'prefix': 'anisyns'},
              'gdrive': {'client_id': '', 'client_secret': '', 'refresh_token': '', 'access': '', 'exp': 0},
@@ -13891,14 +13891,15 @@ def _cloud_backend(c):
 
 
 def _cloud_scope_ok(c, key):
-  p = key.split('/', 1)[0]
-  if p in ('cx', 'co', 'sep'):
-    return bool(c.get('scope_sites'))
-  if p == 'nt':
-    return bool(c.get('scope_notifs'))
+  """Що йде в хмару — ті самі групи, що й між пристроями поруч (Пристрої → Синхронізація), окремих перемикачів нема."""
+  p, _, rest = key.partition('/')
+  st = _sync_state()
+  if p in ('cx', 'co'):
+    return bool(st.get('sync_sites'))
   if p == 's':
-    return bool(c.get('scope_settings'))
-  return p in ('i', 'k', 'w', 'p', 'f', 'go')
+    name = rest.split('@', 1)[0]
+    return _sync_group_on(st, 'view' if name.startswith('view.') else name)
+  return p in ('i', 'k', 'w', 'p', 'f', 'go', 'nt', 'sep')
 
 
 def _cloud_sync():
@@ -14017,8 +14018,7 @@ def _cloud_boot():
 
 def _cloud_scrub(c):
   g = c['gdrive']
-  return {'provider': c.get('provider') or '', 'auto': bool(c.get('auto')), 'has_pass': bool(c.get('pass')), 'scope_settings': bool(c.get('scope_settings')),
-          'scope_sites': bool(c.get('scope_sites')), 'scope_notifs': bool(c.get('scope_notifs')),
+  return {'provider': c.get('provider') or '', 'auto': bool(c.get('auto')), 'has_pass': bool(c.get('pass')),
           'webdav': {'url': c['webdav'].get('url', ''), 'user': c['webdav'].get('user', ''), 'has_pw': bool(c['webdav'].get('password'))},
           's3': {'endpoint': c['s3'].get('endpoint', ''), 'bucket': c['s3'].get('bucket', ''), 'key': c['s3'].get('key', ''), 'region': c['s3'].get('region', 'auto'),
                  'prefix': c['s3'].get('prefix', 'anisyns'), 'has_secret': bool(c['s3'].get('secret'))},
@@ -14041,9 +14041,8 @@ def api_cloud_cfg(d):
         c['etag'], c['pushed_seq'] = '', -1
         CLOUD['cache'] = (None, None)
       c['provider'] = d['provider']
-    for k in ('auto', 'scope_settings', 'scope_sites', 'scope_notifs'):
-      if k in d:
-        c[k] = bool(d[k])
+    if 'auto' in d:
+      c['auto'] = bool(d['auto'])
     if d.get('pass'):
       if str(d['pass']) != c.get('pass'):
         c['salt'] = ''
@@ -15913,14 +15912,38 @@ body.pl{overflow:hidden!important}
 .dvcard .tx{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.dvcard .tx b{font-size:15.5px}.dvcard .d{font-size:12.5px;color:var(--mu)}
 .dvcard.warn{border:1px solid #e0a63a;background:rgba(224,166,58,.12)}
 .dvcard.warn .btn.sm{flex:none;margin-left:8px}
-.clform{display:flex;flex-direction:column;gap:8px;margin:10px 0}
-.clform .in{width:100%}
-.clmsg{font-size:13px;margin:6px 2px;min-height:0}.clmsg.ok{color:#58c27d}.clmsg.er{color:var(--err)}
-.clstat{font-size:12px;margin:2px}
+.clhero{display:flex;align-items:center;gap:14px;padding:14px;border-radius:18px;background:linear-gradient(135deg,rgba(124,108,255,.18),rgba(124,108,255,.05));border:1px solid rgba(124,108,255,.25);cursor:pointer;margin-bottom:8px}
+.clhero:not(.on){background:var(--s1);border:1px dashed rgba(255,255,255,.18)}
+.clhero>.i{flex:none;width:18px;height:18px;color:var(--mu)}
+.clhero .tx{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1}.clhero .tx b{font-size:16px}
+.clic{flex:none;width:48px;height:48px;border-radius:15px;display:flex;align-items:center;justify-content:center;background:var(--ac);color:#fff}
+.clic .i{width:25px;height:25px}.clic.lg{width:52px;height:52px}
+.clhero:not(.on) .clic{background:var(--s2);color:var(--mu)}
+.clhero .d{font-size:12.5px;color:var(--mu);line-height:1.35}
+.clh .tx{display:flex;flex-direction:column;min-width:0}
+.clpill{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--mu);width:fit-content;padding:3px 9px 3px 7px;border-radius:99px;background:rgba(255,255,255,.07)}
+.clpill i{width:8px;height:8px;border-radius:50%;background:#8a8fa3}.clpill.ok i{background:#58c27d}.clpill.er i{background:var(--err)}.clpill.busy i{background:#e0a63a;animation:clp 1s infinite}
+@keyframes clp{50%{opacity:.3}}
+.clerr{font-size:12px;color:var(--err);line-height:1.3;overflow-wrap:anywhere}
+.clbtns{display:flex;gap:8px;margin-bottom:6px}.clbtns .btn{flex:1}
+.clh{display:flex;align-items:center;gap:14px;margin:2px 0 14px}.clh h3{margin:0 0 3px}
+.cltiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:6px}
+.cltiles button{display:flex;flex-direction:column;align-items:center;gap:7px;padding:13px 4px;border-radius:14px;background:var(--s2);color:var(--mu);border:2px solid transparent;font-size:12.5px;font-weight:600}
+.cltiles button .i{width:24px;height:24px}.cltiles button.on{border-color:var(--ac);color:var(--tx);background:rgba(124,108,255,.14)}
+.clsec{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--mu);margin:16px 2px 8px}.clsec .i{width:15px;height:15px}
+.clform{display:flex;flex-direction:column;gap:10px;background:var(--s1);border-radius:16px;padding:12px}
+.clf{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--mu)}.clf .in{width:100%;margin:0}
+.clr2{display:flex;gap:10px}.clr2>*{flex:1;min-width:0}
+.clnote{display:flex;gap:7px;font-size:12px;line-height:1.35;color:var(--mu);margin:2px 2px 0}.clnote .i{flex:none;width:15px;height:15px;margin-top:1px}
+.clrow{display:flex;align-items:center;gap:12px;background:var(--s1);border-radius:16px;padding:12px 14px;cursor:pointer}
+.clrow .tx{flex:1;display:flex;flex-direction:column;gap:2px}.clrow .tx b{font-size:14.5px}.clrow .tx span{font-size:12px;color:var(--mu);line-height:1.3}
+.clmsg{font-size:13px;margin:8px 2px 0;display:flex;align-items:center;gap:6px}.clmsg:empty{display:none}.clmsg.ok{color:#58c27d}.clmsg.er{color:var(--err)}.clmsg .i{width:16px;height:16px}
+.clstat{font-size:12.5px}
 .clgd{display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px;border-radius:12px;background:rgba(255,255,255,.06)}
 .clgd code{font-size:26px;letter-spacing:3px;font-weight:700}
-.clhelp{font-size:12.5px;color:var(--mu);background:rgba(255,255,255,.04);border-radius:10px;padding:8px 10px}
-.clhelp summary{cursor:pointer;color:var(--tx)}.clhelp ol{margin:8px 0 2px 18px;padding:0;display:flex;flex-direction:column;gap:6px}.clhelp code{word-break:break-all;font-size:11.5px}
+.clhelp{font-size:12.5px;color:var(--mu);background:rgba(255,255,255,.04);border-radius:10px;padding:9px 11px}
+.clhelp summary{cursor:pointer;color:var(--tx);font-weight:600}.clhelp ol{margin:8px 0 2px 18px;padding:0;display:flex;flex-direction:column;gap:6px}.clhelp code{word-break:break-all;font-size:11.5px}
+.dvck .dck{flex:none;width:34px;height:34px;border-radius:10px;background:var(--s2);color:var(--ac);display:flex;align-items:center;justify-content:center;font-style:normal}.dvck .dck .i{width:18px;height:18px}
 .dvcard.dev{cursor:pointer;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}.dvcard.dev:active{background:var(--s2)}
 .dvcard.dvsw{cursor:pointer}.dvcard.err{color:#ff6b6b}.dvcard.inc{background:#7c6cff22;align-items:flex-start}
 .dvcard .in{max-width:150px;text-align:right}
@@ -17805,6 +17828,14 @@ async function apiRaw(path, body, signal) {
   return j;
 }
 const ICONS = {
+  server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+  bucket: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+  gdrive: '<path d="M8 3h8l6 10.5-4 7H6l-4-7z"/><path d="M8 3l6 10.5M16 3 10 13.5M2 13.5h14"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>',
+  shield: '<path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
+  sliders: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  img: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-9 9"/>',
+  bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   share: '<path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="m16 6-4-4-4 4"/><path d="M12 2v14"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
@@ -23636,11 +23667,12 @@ const DKIND = {phone: 'iPhone', tablet: 'iPad', pc: 'Комп’ютер'};
 const myKind = () => PC_APP ? 'pc' : (/iPad/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)) || (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) >= 700)) ? 'tablet' : 'phone';
 const dico = k => ico(k === 'tablet' ? 'tablet' : k === 'pc' ? 'pc' : 'phone');
 const peerOf = id => ((S.sync && S.sync.peers) || []).find(p => p.id === id);
-function dvxHTML(k, icon, title, desc, id, on, subs) {
+function dvxHTML(k, icon, title, desc, id, on, subs, subOn) {
+  if (subOn === undefined) subOn = on;
   const o = !!(S.dvOpen && S.dvOpen[k]);
   return `<div class="dvcard dvx ${o ? 'open' : ''}"><div class="dvxh"><div class="dvxl" data-act="dvx" data-k="${k}"><div class="dvic ft">${ico(icon)}</div><div class="tx"><b>${title}</b><span class="d">${desc}</span></div></div>
     <button class="dvxc" data-act="dvx" data-k="${k}" aria-label="Розгорнути">${ico('chev')}</button><label class="sw"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}></label></div>
-    <div class="dvxb ${on ? '' : 'off'}">${subs.map(c => `<label class="dvck"><input type="checkbox" data-ck="${c[0]}" ${c[2] ? 'checked' : ''} ${on ? '' : 'disabled'}><span><b>${c[1]}</b>${c[3] ? `<small>${c[3]}</small>` : ''}</span></label>`).join('')}</div></div>`;
+    <div class="dvxb ${subOn ? '' : 'off'}">${subs.map(c => `<label class="dvck"><input type="checkbox" data-ck="${c[0]}" ${c[2] ? 'checked' : ''} ${subOn ? '' : 'disabled'}>${c[4] ? `<i class="dck">${ico(c[4])}</i>` : ''}<span><b>${c[1]}</b>${c[3] ? `<small>${c[3]}</small>` : ''}</span></label>`).join('')}</div></div>`;
 }
 function devBody() {
   const y = S.sync;
@@ -23657,6 +23689,17 @@ function devBody() {
   if (wait.length) h += wait.map(p => `<div class="dvcard warn"><div class="dvic">${dico(p.kind)}</div><div class="tx"><b>«${esc(p.name)}» підключено</b><span class="d">Автосинхронізація вимкнена: нічого не передається, доки ви не дозволите. Можна передати вибране вручну (⋯).</span></div>
       <button class="btn sm pri" data-act="dtrust" data-id="${esc(p.id)}" data-on="1">Дозволити</button></div>`).join('');
   h += cloudCardHTML();
+  const clOn = !!(S.cl && S.cl.provider);
+  if (nP || clOn) {
+    h += dvxHTML('sync', 'refresh', 'Що синхронізувати', clOn ? 'Діє і між пристроями поруч, і для онлайн-сховища. Головний перемикач — лише для пристроїв поруч.' : 'Бібліотека, перегляд, позиція, архів і видалення. Увімкніть на обох.', 'sysw', y.sync, [
+      ['sy_view', 'Вигляд', y.sync_view, 'Картки, сортування, групи, розмиття скріншотів', 'vgrid'],
+      ['sy_player', 'Плеєр', y.sync_player, 'Автоперехід, автопропуск, гучність, обкладинка на екрані блокування', 'play'],
+      ['sy_library', 'Бібліотека', y.sync_library, 'Недавній перегляд, автоматичне «Переглянуте»', 'book'],
+      ['sy_auto', 'Автоперевірка', y.sync_auto, 'Перевірка нових серій', 'clock'],
+      ['sy_sites', 'Сайти й озвучка', y.sync_sites, 'Сайти, їх перемикачі й перевірки, власні сайти та правки коду, порядок, улюблені озвучки', 'globe'],
+      ['sy_covers', 'Власні обкладинки', y.sync_covers, 'Свої картинки карток аніме разом із підгонкою (лише між пристроями поруч, в онлайн-сховище не йдуть)', 'img'],
+      ['sy_device', 'Системні', y.sync_device, 'Робота у фоні, острів, мобільний інтернет, жести, курсор. Передаються, щоб відновитись на іншому пристрої', 'cog']], y.sync || clOn);
+  }
   if (nP) {
     h += '<div class="dvsec">Можливості</div>';
     let hb = '';
@@ -23683,14 +23726,6 @@ function devBody() {
     h += `<div class="dvcard dvx ${hoO ? 'open' : ''}"><div class="dvxh"><div class="dvxl" data-act="dvx" data-k="ho"><div class="dvic ft">${ico('xfer')}</div><div class="tx"><b>Передача між пристроями</b><span class="d">Перекидайте вкладку, серію з поточного моменту, пошук і прокрутку на інший пристрій. Увімкніть на обох.</span></div></div>
       <button class="dvxc" data-act="dvx" data-k="ho" aria-label="Розгорнути">${ico('chev')}</button><label class="sw"><input type="checkbox" id="hosw" ${y.handoff_on ? 'checked' : ''}></label></div>
       <div class="dvxb ${y.handoff_on ? '' : 'off'}">${hb}</div></div>`;
-    h += dvxHTML('sync', 'refresh', 'Синхронізація', 'Бібліотека, перегляд, позиція, архів і видалення. Увімкніть на обох.', 'sysw', y.sync, [
-      ['sy_view', 'Вигляд', y.sync_view, 'Картки, сортування, групи, розмиття скріншотів'],
-      ['sy_player', 'Плеєр', y.sync_player, 'Автоперехід, автопропуск, гучність, обкладинка на екрані блокування'],
-      ['sy_library', 'Бібліотека', y.sync_library, 'Недавній перегляд, автоматичне «Переглянуте»'],
-      ['sy_auto', 'Автоперевірка', y.sync_auto, 'Перевірка нових серій'],
-      ['sy_sites', 'Сайти й озвучка', y.sync_sites, 'Сайти, їх перемикачі й перевірки, власні сайти та правки коду, порядок, улюблені озвучки'],
-      ['sy_covers', 'Власні обкладинки', y.sync_covers, 'Свої картинки карток аніме разом із підгонкою'],
-      ['sy_device', 'Системні', y.sync_device, 'Робота у фоні, острів, мобільний інтернет, жести, курсор. Передаються, щоб відновитись на іншому пристрої']]);
     if (S.set && S.set.dbg) h += dvxHTML('dbg', 'bug', 'Віддалений дебаг', 'Дозволяє іншим вашим пристроям бачити консоль цього й виконувати команди — навіть коли інтерфейс завис.', 'dbgsw', y.dbg_remote, []);
     h += dvxHTML('rc', 'cast', 'Пульт', 'Керуйте серією, що грає на іншому пристрої, прямо з цього.', 'rcsw', y.rc_on, [
       ['rc_in', 'Дозволити керувати цим пристроєм', y.rc_in, 'Інший пристрій зможе ставити паузу, перемотувати й міняти серію тут'],
@@ -23717,12 +23752,18 @@ function clStatHTML() {
   if (c.ok === false && c.err) return `<span class="d" style="color:var(--err)">${esc(c.err)}</span>`;
   return `<span class="d ok">${c.last_ok ? 'Синхр. ' + clAgo(c.last_ok) : 'Очікує першої синхронізації'}${c.auto ? '' : ' · вручну'}</span>`;
 }
+const CL_ICO = {webdav: 'server', s3: 'bucket', gdrive: 'gdrive'};
 function cloudCardHTML() {
-  const c = S.cl;
-  const on = c && c.provider;
-  return `<div class="dvsec">Онлайн-сховище</div><div class="dvcard" data-act="clopen" style="cursor:pointer"><div class="dvic ${on ? 'on' : ''}">${ico('refresh')}</div>
-    <div class="tx"><b>${on ? esc(CL_NAMES[c.provider] || 'Сховище') : 'Підключити сховище'}</b><span id="clcard">${clStatHTML()}</span></div><span class="dvdots">⋯</span></div>
-    ${on ? `<button class="btn" data-act="clnow" style="margin-top:8px;width:100%">${ico('refresh')} Синхронізувати зараз</button>` : '<p class="dvhint">Бібліотека (без відео) зберігається у вашому сховищі в зашифрованому вигляді. Підходить WebDAV, Cloudflare R2 (S3) або Google Диск. Це ваше сховище — автор програми не має до нього доступу.</p>'}`;
+  const c = S.cl, on = c && c.provider;
+  const stt = !on ? 'off' : c.busy ? 'busy' : c.ok === false && c.err ? 'er' : 'ok';
+  const lab = !on ? 'Не підключено' : c.busy ? 'Синхронізація…' : stt === 'er' ? 'Помилка' : c.last_ok ? 'Синхр. ' + clAgo(c.last_ok) : 'Очікує синхронізації';
+  return `<div class="dvsec">Онлайн-сховище</div>
+    <div class="clhero ${on ? 'on' : ''}" data-act="clopen"><div class="clic">${ico(on ? CL_ICO[c.provider] || 'cloud' : 'cloud')}</div>
+      <div class="tx"><b>${on ? esc(CL_NAMES[c.provider] || 'Сховище') : 'Підключити сховище'}</b>
+      <span class="clpill ${stt}"><i></i>${lab}${on && !c.auto ? ' · вручну' : ''}</span>
+      ${stt === 'er' ? `<span class="clerr">${esc(c.err)}</span>` : ''}
+      ${on ? '' : '<span class="d">Бібліотека в зашифрованому вигляді — у вашому WebDAV, Cloudflare R2 або на Google Диску</span>'}</div>${ico('chev')}</div>
+    ${on ? `<div class="clbtns"><button class="btn" data-act="clnow">${ico('refresh')} Синхронізувати</button><button class="btn" data-act="clopen">${ico('cog')} Налаштувати</button></div>` : ''}`;
 }
 function clKeep() { S.clDraft = clGather(true); }
 function clGather(keep) {
@@ -23732,7 +23773,7 @@ function clGather(keep) {
   const w = {}; set(w, 'url', 'cl_wurl'); set(w, 'user', 'cl_wuser'); set(w, 'password', 'cl_wpw'); if (Object.keys(w).length) o.webdav = w;
   const s3 = {}; set(s3, 'endpoint', 'cl_sep'); set(s3, 'bucket', 'cl_sbk'); set(s3, 'key', 'cl_sk'); set(s3, 'secret', 'cl_ss'); set(s3, 'region', 'cl_sreg'); set(s3, 'prefix', 'cl_spre'); if (Object.keys(s3).length) o.s3 = s3;
   const gd = {}; set(gd, 'client_id', 'cl_gid'); set(gd, 'client_secret', 'cl_gsec'); if (Object.keys(gd).length) o.gdrive = gd;
-  set(o, 'pass', 'cl_pass'); set(o, 'auto', 'cl_auto'); set(o, 'scope_settings', 'cl_sset'); set(o, 'scope_sites', 'cl_ssit'); set(o, 'scope_notifs', 'cl_snot');
+  set(o, 'pass', 'cl_pass'); set(o, 'auto', 'cl_auto');
   if (keep) return o;
   const d = S.clDraft || {}; for (const k of Object.keys(d)) if (o[k] === undefined) o[k] = d[k];
   return o;
@@ -23762,38 +23803,33 @@ const CL_HELP = {
     <li>Натисніть «Увійти через Google»: з'явиться код — введіть його на google.com/device. Google покаже «непідтверджений застосунок» — це нормально (це ваш власний проєкт): «Додатково → Перейти».</li>
     <li>Програма бачить лише власну службову папку на Диску, решту ваших файлів — ні.</li></ol></details>`
 };
+function clField(id, label, ph, val, type, extra) { return `<label class="clf"><span>${label}</span><input class="in" id="${id}" type="${type || 'text'}" placeholder="${ph || ''}" value="${val || ''}" autocomplete="${type === 'password' ? 'new-password' : 'off'}" autocapitalize="off" spellcheck="false" ${extra || ''}></label>`; }
 function cloudHTML() {
   const c = S.cl || {}, d = S.clDraft || {}, p = S.clp || 'webdav';
   const v = (sec, k, fb) => esc(((d[sec] || {})[k]) ?? (c[sec] || {})[k] ?? fb ?? '');
-  const sec = (sc, k) => (d[sc] !== undefined ? d[sc] : c[sc]) ? 'checked' : '';
-  const fields = p === 'webdav' ? `<input class="in" id="cl_wurl" placeholder="Адреса WebDAV (https://…)" autocomplete="off" autocapitalize="off" value="${v('webdav', 'url')}">
-      <input class="in" id="cl_wuser" placeholder="Логін" autocomplete="off" autocapitalize="off" value="${v('webdav', 'user')}">
-      <input class="in" id="cl_wpw" type="password" placeholder="${(c.webdav || {}).has_pw ? 'Пароль (лишити без змін)' : 'Пароль застосунку'}" autocomplete="new-password">`
-    : p === 's3' ? `<input class="in" id="cl_sep" placeholder="Адреса S3 (https://…r2.cloudflarestorage.com)" autocomplete="off" autocapitalize="off" value="${v('s3', 'endpoint')}">
-      <input class="in" id="cl_sbk" placeholder="Назва бакета" autocomplete="off" autocapitalize="off" value="${v('s3', 'bucket')}">
-      <input class="in" id="cl_sk" placeholder="Access Key ID" autocomplete="off" autocapitalize="off" value="${v('s3', 'key')}">
-      <input class="in" id="cl_ss" type="password" placeholder="${(c.s3 || {}).has_secret ? 'Secret Access Key (лишити без змін)' : 'Secret Access Key'}" autocomplete="new-password">
-      <div class="row2"><input class="in" id="cl_sreg" placeholder="Регіон" value="${v('s3', 'region', 'auto')}" style="flex:1"><input class="in" id="cl_spre" placeholder="Папка" value="${v('s3', 'prefix', 'anisyns')}" style="flex:1"></div>`
-    : `<input class="in" id="cl_gid" placeholder="Client ID" autocomplete="off" autocapitalize="off" value="${v('gdrive', 'client_id')}">
-      <input class="in" id="cl_gsec" type="password" placeholder="${(c.gdrive || {}).has_secret ? 'Client secret (лишити без змін)' : 'Client secret'}" autocomplete="new-password">
-      ${(c.gdrive || {}).linked ? `<div class="clmsg ok">✓ Google Диск підключено</div>` : ''}
-      ${c.gd ? `<div class="clgd"><span>Введіть код на <b>${esc(c.gd.url.replace('https://', ''))}</b></span><code>${esc(c.gd.code)}</code><span class="d">Чекаю підтвердження…</span></div>` : ''}
-      <button class="btn ${(c.gdrive || {}).linked ? '' : 'pri'}" data-act="clgd" style="width:100%">${(c.gdrive || {}).linked ? 'Увійти знову' : 'Увійти через Google'}</button>`;
-  return `<h3>Онлайн-сховище</h3>
-    <p class="hint" style="margin:0 0 10px;font-size:12px">Усе шифрується на цьому пристрої вашим паролем і лежить у вашому сховищі. Автор програми не має до цих даних доступу. Зберігається лише бібліотека й обране (без відео).</p>
-    <div class="seg" role="tablist">${[['webdav', 'WebDAV'], ['s3', 'R2 / S3'], ['gdrive', 'Google Диск']].map(([m, t]) => `<button data-act="clprov" data-p="${m}" class="${p === m ? 'on' : ''}">${t}</button>`).join('')}</div>
-    <div id="clform" class="clform">${fields}${CL_HELP[p]}
-      <input class="in" id="cl_pass" type="password" placeholder="${c.has_pass ? 'Пароль шифрування (лишити без змін)' : 'Пароль шифрування (однаковий на всіх пристроях)'}" autocomplete="new-password">
-      <p class="hint" style="margin:0 0 8px;font-size:12px">Якщо забудете пароль, дані в сховищі відновити неможливо — але в програмі на пристроях вони лишаться.</p>
-      <label class="dvck"><input type="checkbox" id="cl_auto" ${d.auto !== undefined ? (d.auto ? 'checked' : '') : (c.auto !== false ? 'checked' : '')}><span><b>Автоматично</b><em>Зберігати зміни й перевіряти нові. Вимкнено — лише кнопкою «Синхронізувати зараз».</em></span></label>
-      <label class="dvck"><input type="checkbox" id="cl_sset" ${sec('scope_settings', 'scope_settings')}><span><b>Налаштування</b><em>Вигляд, плеєр, порядок сайтів тощо</em></span></label>
-      <label class="dvck"><input type="checkbox" id="cl_ssit" ${sec('scope_sites', 'scope_sites')}><span><b>Власні сайти й правки коду</b><em>Лише якщо довіряєте всім своїм пристроям — код виконується на них</em></span></label>
-      <label class="dvck"><input type="checkbox" id="cl_snot" ${sec('scope_notifs', 'scope_notifs')}><span><b>Повідомлення</b><em>Список сповіщень програми</em></span></label></div>
+  const fields = p === 'webdav' ? clField('cl_wurl', 'Адреса WebDAV', 'https://…', v('webdav', 'url'))
+      + clField('cl_wuser', 'Логін', '', v('webdav', 'user')) + clField('cl_wpw', 'Пароль застосунку', (c.webdav || {}).has_pw ? 'Не змінювати' : '', '', 'password')
+    : p === 's3' ? clField('cl_sep', 'Адреса S3', 'https://….r2.cloudflarestorage.com', v('s3', 'endpoint')) + clField('cl_sbk', 'Бакет', 'anisyns', v('s3', 'bucket'))
+      + clField('cl_sk', 'Access Key ID', '', v('s3', 'key')) + clField('cl_ss', 'Secret Access Key', (c.s3 || {}).has_secret ? 'Не змінювати' : '', '', 'password')
+      + `<div class="clr2">${clField('cl_sreg', 'Регіон', 'auto', v('s3', 'region', 'auto'))}${clField('cl_spre', 'Папка', 'anisyns', v('s3', 'prefix', 'anisyns'))}</div>`
+    : clField('cl_gid', 'Client ID', '', v('gdrive', 'client_id')) + clField('cl_gsec', 'Client secret', (c.gdrive || {}).has_secret ? 'Не змінювати' : '', '', 'password')
+      + ((c.gdrive || {}).linked ? `<div class="clmsg ok">${ico('check')} Google Диск підключено</div>` : '')
+      + (c.gd ? `<div class="clgd"><span>Введіть код на <b>${esc(c.gd.url.replace('https://', ''))}</b></span><code>${esc(c.gd.code)}</code><span class="d">Чекаю підтвердження…</span></div>` : '')
+      + `<button class="btn ${(c.gdrive || {}).linked ? '' : 'pri'}" data-act="clgd" style="width:100%">${ico('gdrive')} ${(c.gdrive || {}).linked ? 'Увійти знову' : 'Увійти через Google'}</button>`;
+  const auto = d.auto !== undefined ? d.auto : c.auto !== false;
+  return `<div class="clh"><div class="clic lg">${ico(CL_ICO[p])}</div><div class="tx"><h3>Онлайн-сховище</h3><span id="clstat" class="clstat">${clStatHTML()}</span></div></div>
+    <div class="cltiles">${[['webdav', 'WebDAV'], ['s3', 'R2 / S3'], ['gdrive', 'Google Диск']].map(([m, t]) => `<button data-act="clprov" data-p="${m}" class="${p === m ? 'on' : ''}">${ico(CL_ICO[m])}<span>${t}</span></button>`).join('')}</div>
+    <div class="clsec">${ico('plug')} Підключення</div><div id="clform" class="clform">${fields}${CL_HELP[p]}</div>
+    <div class="clsec">${ico('lock')} Шифрування</div><div class="clform">
+      ${clField('cl_pass', 'Пароль шифрування', c.has_pass ? 'Не змінювати' : 'Однаковий на всіх пристроях', '', 'password')}
+      <p class="clnote">Дані шифруються на цьому пристрої. Автор програми й сховище їх прочитати не можуть. Забули пароль — з хмари дані не відновити (на пристроях вони лишаються).</p></div>
+    <div class="clsec">${ico('bolt')} Режим</div>
+    <label class="clrow"><div class="tx"><b>Автоматично</b><span>Зберігати зміни й підтягувати нові. Вимкнено — лише кнопкою «Синхронізувати».</span></div><span class="sw"><input type="checkbox" id="cl_auto" ${auto ? 'checked' : ''}></span></label>
+    <p class="clnote">${ico('sliders')} Що саме синхронізувати — у розділі «Синхронізація» на сторінці «Пристрої». Той вибір діє і для онлайн-сховища.</p>
     <div id="clmsg" class="clmsg"></div>
-    <div id="clstat" class="clstat">${clStatHTML()}</div>
-    <div class="row2" style="margin-top:10px"><button class="btn" data-act="cltest" style="flex:1">Перевірити</button><button class="btn pri" data-act="clsave" style="flex:1">Зберегти й синхронізувати</button></div>
+    <div class="row2" style="margin-top:10px"><button class="btn" data-act="cltest" style="flex:1">${ico('shield')} Перевірити</button><button class="btn pri" data-act="clsave" style="flex:1">Зберегти</button></div>
     ${c.provider ? `<button class="btn dng" data-act="cloff" style="width:100%;margin-top:8px">${ico('trash')} Відʼєднати сховище</button>` : ''}
-    <div class="row2"><button class="btn" data-act="dlg-no" style="flex:1;margin-top:8px">Закрити</button></div>`;
+    <button class="btn" data-act="dlg-no" style="width:100%;margin-top:8px">Закрити</button>`;
 }
 function dmenuHTML(s) {
   const p = peerOf(s.id); if (!p) return '<h3>Пристрій</h3><p class="hint">Пристрій більше не підключено.</p>';
