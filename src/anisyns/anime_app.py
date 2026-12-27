@@ -13206,7 +13206,7 @@ class _SyncHandler(BaseHTTPRequestHandler):
         secret = secrets.token_hex(32)
         with SYNC_LOCK:
           st['peers'][pd['id']] = {'name': pd['name'], 'kind': pd.get('kind', 'phone'), 'secret': secret, 'addr': pd['ip'], 'port': pd['port'], 'in_seq': 0,
-                                   'out_seq': 0, 'epoch': '', 'last': 0, 't0': time.time(), 'auto': False}  # якщо на цьому пристрої є база — новий спершу без автосинхронізації, її підтверджує власник тут; порожній — довіряємо одразу
+                                   'out_seq': 0, 'epoch': '', 'last': 0, 't0': time.time(), 'auto': not _cloud_cfg().get('provider')}  # якщо на цьому пристрої є база — новий спершу без автосинхронізації, її підтверджує власник тут; порожній — довіряємо одразу
           _sync_save()
         SYNC['pending'] = None
         (st.get('gone') or {}).pop(pd['id'], None)
@@ -14226,7 +14226,7 @@ def api_sync_state():
     s = SYNC['status'].get(pid) or {}
     peers.append({'id': pid, 'name': p.get('alias') or p.get('name') or pid[:6], 'rname': p.get('name') or '', 'alias': p.get('alias') or '',
                   'kind': p.get('kind') or 'phone', 'xfer': p.get('xfer') or 'std', 'addr': p.get('addr'), 'last': p.get('last') or 0,
-                  'auto': bool(p.get('auto')), 'ask': not p.get('auto') and not p.get('no'), 'tm': bool(s.get('tm')), 'online': bool(s.get('ok') and now - s.get('t', 0) < 45), 'err': '' if s.get('ok') or not s else s.get('err', ''), 'sync': bool(s.get('sync')), 'rcin': bool(s.get('rcin', True)), 'dbgin': bool(s.get('dbg'))})
+                  'auto': bool(p.get('auto')), 'ask': bool(_cloud_cfg().get('provider')) and not p.get('auto') and not p.get('no'), 'tm': bool(s.get('tm')), 'online': bool(s.get('ok') and now - s.get('t', 0) < 45), 'err': '' if s.get('ok') or not s else s.get('err', ''), 'sync': bool(s.get('sync')), 'rcin': bool(s.get('rcin', True)), 'dbgin': bool(s.get('dbg'))})
   found = [f for f in SYNC['found'].values() if now - f['ts'] < 12 and f['id'] not in st['peers']] if _pairing() else []
   pd = SYNC['pending']
   if pd and time.time() > pd['exp']:
@@ -15946,7 +15946,7 @@ body.pl{overflow:hidden!important}
 .clgd{display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px;border-radius:12px;background:rgba(255,255,255,.06)}
 .clgd code{font-size:26px;letter-spacing:3px;font-weight:700}
 .clhelp{font-size:12.5px;color:var(--mu);background:rgba(255,255,255,.04);border-radius:10px;padding:9px 11px}
-.clhelp summary{cursor:pointer;color:var(--tx);font-weight:600}.clhelp ol{margin:8px 0 2px 18px;padding:0;display:flex;flex-direction:column;gap:6px}.clhelp code{word-break:break-all;font-size:11.5px}
+.clhb{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;color:var(--tx);font:inherit;font-weight:600;text-align:left;padding:0;cursor:pointer}.clhb .i{width:16px;height:16px;flex:none;transform:rotate(-90deg);transition:transform .2s}.clhelp.open .clhb .i{transform:none}.clhbody{display:none}.clhelp.open .clhbody{display:block}.clhelp ol{margin:8px 0 2px 18px;padding:0;display:flex;flex-direction:column;gap:6px}.clhelp code{word-break:break-all;font-size:11.5px}
 .dvck .dck{flex:none;width:34px;height:34px;border-radius:10px;background:var(--s2);color:var(--ac);display:flex;align-items:center;justify-content:center;font-style:normal}.dvck .dck .i{width:18px;height:18px}
 .dvcard.dev{cursor:pointer;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}.dvcard.dev:active{background:var(--s2)}
 .dvcard.dvsw{cursor:pointer}.dvcard.err{color:#ff6b6b}.dvcard.inc{background:#7c6cff22;align-items:flex-start}
@@ -21059,6 +21059,7 @@ const A = {
   },
   // ───────── Онлайн-сховище ─────────
   async clopen() { await clFetch(); S.clp = (S.cl && S.cl.provider) || S.clp || 'webdav'; S.clDraft = null; openSheet('cloud', {}); },
+  clhelp(el) { S.clHelp = !S.clHelp; const b = el.closest('.clhelp'); if (b) b.classList.toggle('open', !!S.clHelp); },
   clprov(el) { clKeep(); S.clp = el.dataset.p; renderSheet(); },
   async clsave() {
     const b = clGather();
@@ -23799,6 +23800,11 @@ function clGdPoll() {
     clGdPoll();
   }, 5000);
 }
+function clHelpHTML(p) {  // власний розгортач замість <details>: у ПК-версії нативний summary не спрацьовував
+  const m = String(CL_HELP[p] || '').match(/<details class="clhelp"><summary>([\s\S]*?)<\/summary>([\s\S]*)<\/details>\s*$/);
+  if (!m) return CL_HELP[p] || '';
+  return `<div class="clhelp${S.clHelp ? ' open' : ''}"><button type="button" class="clhb" data-act="clhelp">${ico('chev')}<span>${m[1]}</span></button><div class="clhbody">${m[2]}</div></div>`;
+}
 const CL_HELP = {
   webdav: `<details class="clhelp"><summary>Як отримати WebDAV</summary><ol><li>Nextcloud/ownCloud: адреса — <code>https://ваш-сервер/remote.php/dav/files/ІМ'Я/</code>. У налаштуваннях безпеки створіть «пароль застосунку» і вставте його замість звичайного.</li>
     <li>Яндекс Диск: адреса <code>https://webdav.yandex.com</code>, пароль — «пароль застосунку» з id.yandex.ru (потрібен доступ «WebDAV»).</li>
@@ -23828,7 +23834,7 @@ function cloudHTML() {
   const auto = d.auto !== undefined ? d.auto : c.auto !== false;
   return `<div class="clh"><div class="clic lg">${ico(CL_ICO[p])}</div><div class="tx"><h3>Онлайн-сховище</h3><span id="clstat" class="clstat">${clStatHTML()}</span></div></div>
     <div class="cltiles">${[['webdav', 'WebDAV'], ['s3', 'R2 / S3'], ['gdrive', 'Google Диск']].map(([m, t]) => `<button data-act="clprov" data-p="${m}" class="${p === m ? 'on' : ''}">${ico(CL_ICO[m])}<span>${t}</span></button>`).join('')}</div>
-    <div class="clsec">${ico('plug')} Підключення</div><div id="clform" class="clform">${fields}${CL_HELP[p]}</div>
+    <div class="clsec">${ico('plug')} Підключення</div><div id="clform" class="clform">${fields}${clHelpHTML(p)}</div>
     <div class="clsec">${ico('lock')} Шифрування</div><div class="clform">
       ${clField('cl_pass', 'Пароль шифрування', c.has_pass ? 'Не змінювати' : 'Однаковий на всіх пристроях', '', 'password')}
       <p class="clnote">Дані шифруються на цьому пристрої. Автор програми й сховище їх прочитати не можуть. Забули пароль — з хмари дані не відновити (на пристроях вони лишаються).</p></div>
@@ -25777,7 +25783,7 @@ html.curx body.dragging,html.curx body.dragging *,html.curx.cgrab,html.curx.cgra
     const fk = t.closest('[data-curk]');  // плитка перегляду в налаштуваннях показує саме той вид курсора
     if (fk && HS[fk.dataset.curk]) { prev = t.style.cursor; last = t; t.style.cursor = url(fk.dataset.curk); return; }
     const txtIn = /^(INPUT|TEXTAREA)$/.test(t.tagName) && !/^(checkbox|radio|range|button|submit|color|file)$/.test(t.type || '');
-    const clk = !txtIn && t.closest('button,a[href],[data-act],[data-lp],label:has(input[type=checkbox],input[type=radio]),select,summary,[role=button],input[type=checkbox],input[type=radio]');
+    const clk = !txtIn && t.closest('button,a[href],[data-act]:not([data-act=backdrop]),[data-lp],label:has(input[type=checkbox],input[type=radio]),select,summary,[role=button],input[type=checkbox],input[type=radio]');
     if (clk && (k === 'default' || c === 'auto')) k = clk.classList.contains('busy') ? 'progress' : (clk.disabled || clk.getAttribute('aria-disabled') === 'true') ? 'not-allowed' : 'pointer';  // кнопки, перемикачі, меню: завжди «рука», навіть над текстом чи іконкою всередині
     else if (c === 'auto' && cs.userSelect !== 'none' && [...t.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) k = 'text';
     if (txtIn && k === 'default') k = 'text';
